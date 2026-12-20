@@ -1,0 +1,59 @@
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, field_validator
+from schemas import AnalyzeResponse
+
+app = FastAPI(
+    title="BriefReady API",
+    description="Evidence-based project requirement analysis",
+    version="0.1.0"
+)
+
+# Allow the frontend to communicate with the backend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"]
+)
+
+
+class AnalyzeRequest(BaseModel):
+    request: str = Field(min_length=1, max_length=12000)
+
+    @field_validator("request")
+    @classmethod
+    def validate_request(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Project request cannot be empty.")
+        return value
+
+
+@app.get("/")
+def home():
+    return {
+        "name": "BriefReady API",
+        "status": "online"
+    }
+
+
+@app.get("/health")
+def health():
+    return {
+        "status": "healthy",
+        "service": "BriefReady Backend"
+    }
+
+
+@app.post("/api/analyze", response_model=AnalyzeResponse)
+def analyze(data: AnalyzeRequest):
+    raise HTTPException(
+        status_code=501,
+        detail="AI analysis engine is not yet implemented."
+    )

@@ -1,0 +1,112 @@
+
+{
+  "original_request": "Build a modern website for my restaurant with an online menu. I need it quickly.",
+  "requirements": [
+    {
+      "id": "R1",
+      "category": "deliverable",
+      "title": "Restaurant website",
+      "detail": "Build a website for the client's restaurant.",
+      "status": "confirmed",
+      "evidence": "website for my restaurant"
+    },
+    {
+      "id": "R2",
+      "category": "feature",
+      "title": "Online menu",
+      "detail": "Display the restaurant's menu online.",
+      "status": "confirmed",
+      "evidence": "online menu"
+    },
+    {
+      "id": "R3",
+      "category": "design",
+      "title": "Visual design",
+      "detail": "The term modern does not specify a clear visual style.",
+      "status": "unclear",
+      "evidence": "modern"
+    },
+    {
+      "id": "R4",
+      "category": "timeline",
+      "title": "Project deadline",
+      "detail": "No specific completion date is given.",
+      "status": "unclear",
+      "evidence": "quickly"
+    },
+    {
+      "id": "R5",
+      "category": "responsibility",
+      "title": "Content provider",
+      "detail": "The request does not specify who provides menu items, prices and photographs.",
+      "status": "missing",
+      "evidence": null
+    }
+  ],
+  "draft_brief": [
+    {
+      "label": "Project",
+      "value": "Restaurant website",
+      "status": "confirmed",
+      "requirement_id": "R1"
+    },
+    {
+      "label": "Features",
+      "value": "Online menu",
+      "status": "confirmed",
+      "requirement_id": "R2"
+    },
+    {
+      "label": "Visual design",
+      "value": "To be confirmed",
+      "status": "to_be_confirmed",
+      "requirement_id": "R3"
+    },
+    {
+      "label": "Deadline",
+      "value": "To be confirmed",
+      "status": "to_be_confirmed",
+      "requirement_id": "R4"
+    },
+    {
+      "label": "Content provider",
+      "value": "To be confirmed",
+      "status": "to_be_confirmed",
+      "requirement_id": "R5"
+    }
+  ],
+  "checklist": [
+    {
+      "id": "D1",
+      "text": "Build the restaurant website",
+      "requirement_id": "R1",
+      "checked": false
+    },
+    {
+      "id": "D2",
+      "text": "Implement the online menu",
+      "requirement_id": "R2",
+      "checked": false
+    }
+  ],
+  "questions": [
+    {
+      "id": "Q1",
+      "question": "What is your expected completion date?",
+      "priority": "high",
+      "requirement_id": "R4"
+    },
+    {
+      "id": "Q2",
+      "question": "Who will provide the menu items, prices and photographs?",
+      "priority": "high",
+      "requirement_id": "R5"
+    },
+    {
+      "id": "Q3",
+      "question": "Can you share examples of websites or design styles you like?",
+      "priority": "medium",
+      "requirement_id": "R3"
+    }
+  ]
+}
