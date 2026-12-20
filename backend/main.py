@@ -3,6 +3,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from schemas import AnalyzeResponse
+from analyzer import analyze_project, AnalysisError
+from groq import RateLimitError, APIError
 
 app = FastAPI(
     title="BriefReady API",
@@ -51,9 +53,34 @@ def health():
     }
 
 
+
 @app.post("/api/analyze", response_model=AnalyzeResponse)
 def analyze(data: AnalyzeRequest):
-    raise HTTPException(
-        status_code=501,
-        detail="AI analysis engine is not yet implemented."
-    )
+
+    try:
+        return analyze_project(data.request)
+
+    except AnalysisError:
+        raise HTTPException(
+            status_code=502,
+            detail="Could not generate a reliable analysis. Please try again."
+        )
+
+    except RateLimitError:
+        raise HTTPException(
+            status_code=429,
+            detail="AI usage limit reached. Please try again later."
+        )
+
+    except APIError:
+        raise HTTPException(
+            status_code=502,
+            detail="AI service is temporarily unavailable."
+        )
+
+    except RuntimeError:
+        raise HTTPException(
+            status_code=503,
+            detail="AI service is not configured correctly."
+        )
+
