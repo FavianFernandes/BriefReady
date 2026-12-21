@@ -1,0 +1,74 @@
+﻿:root {
+  /* Core "Sleek & Futuristic" Reference Palette */
+  --gunmetal: #2C3531;
+  --teal: #116466;
+  --tan: #D9B08C;
+  --peach: #FFCB9A;
+  --platinum: #D1E8E2;
+
+  /* Atmospheric Surfaces */
+  --bg-void: #071213;
+  --bg-base: #0a1718;
+  --bg-elevated: #0e1e20;
+  --surface: rgba(19, 34, 34, 0.78);
+  --surface-solid: #122121;
+  --surface-strong: rgba(24, 43, 42, 0.92);
+
+  /* Crisp Foreground Hierarchy (WCAG AA/AAA) */
+  --ink: #eef7f5;
+  --ink-soft: #D1E8E2;
+  --muted: #93ada9;
+  --faint: #6c8783;
+
+  /* Borders & Glows */
+  --border: rgba(209, 232, 226, 0.11);
+  --border-strong: rgba(209, 232, 226, 0.22);
+  --border-teal: rgba(52, 168, 165, 0.35);
+  --teal-bright: #49c5c2;
+
+  /* Typography */
+  --font-display: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+  --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+  font-family: var(--font-sans);
+  color: var(--ink-soft);
+  background: var(--bg-void);
+  color-scheme: dark;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 88px;
+  background: var(--bg-void);
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background: var(--bg-void);
+  color: var(--ink-soft);
+  overflow-x: hidden;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+button, input, textarea {
+  font-family: inherit;
+}
+
+::selection {
+  background: var(--teal);
+  color: var(--ink);
+}
