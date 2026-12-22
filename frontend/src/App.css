@@ -1,4 +1,4 @@
-﻿/* ==========================================================================
+/* ==========================================================================
    BriefReady — Exact "SOLARIN / Sleek & Futuristic" Aesthetic
    Reference Palette: #2C3531 Gunmetal · #116466 Deep Teal · #D9B08C Tan
                       #FFCB9A Peach-Orange · #D1E8E2 Platinum Mist
@@ -2218,5 +2218,96 @@ button, a { -webkit-tap-highlight-color: transparent; }
   }
   .question-actions {
     padding-left: 32px;
+  }
+}
+/* ============ ROUND 2 POLISH: SYNC, READ-ONLY QUOTE & 390PX MOBILE ============ */
+.req-edit-top {
+  grid-template-columns: 1fr 150px 155px;
+}
+
+.category-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  font: 500 9px var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border: 1px solid rgba(73, 197, 194, 0.3);
+  background: rgba(17, 100, 102, 0.16);
+  color: #9ed9cd;
+  white-space: nowrap;
+}
+
+.req-readonly-quote {
+  padding: 10px 12px;
+  border: 1px dashed rgba(209, 232, 226, 0.22);
+  background: rgba(7, 22, 24, 0.55);
+}
+
+.req-readonly-quote-label {
+  display: block;
+  margin-bottom: 4px;
+  color: #8ca8a4;
+  font: 600 9.5px var(--font-mono);
+  letter-spacing: 0.1em;
+}
+
+.req-readonly-quote p {
+  margin: 0;
+  color: #9ed9cd;
+  font: 400 12px/1.55 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.error-message-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.error-retry-btn {
+  flex-shrink: 0;
+  padding: 5px 10px;
+  border: 1px solid rgba(244, 164, 146, 0.55);
+  background: rgba(244, 164, 146, 0.14);
+  color: #ffd7cd;
+  font: 600 10px var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.error-retry-btn:hover {
+  background: rgba(244, 164, 146, 0.26);
+}
+
+.original-request-box,
+.req-quote,
+.req-reason {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .req-edit-top {
+    grid-template-columns: 1fr;
+  }
+  .intake-header {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+}
+
+@media (max-width: 480px) {
+  .intake-card {
+    padding: 20px 16px;
+  }
+  .result-card {
+    padding: 18px 16px;
+  }
+  .preview-topbar {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 11px 14px;
+  }
+  .error-message {
+    flex-wrap: wrap;
   }
 }

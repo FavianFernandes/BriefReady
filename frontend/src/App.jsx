@@ -49,13 +49,14 @@ function App() {
   const [editDraft, setEditDraft] = useState({
     title: "",
     status: "confirmed",
-    evidence: "",
+    category: "feature",
     reason: "",
   });
   const [isAddingReq, setIsAddingReq] = useState(false);
   const [newReqDraft, setNewReqDraft] = useState({
     title: "",
     status: "unclear",
+    category: "feature",
     reason: "",
   });
 
@@ -127,7 +128,7 @@ function App() {
       setSubmittedRequest(request.trim());
       setEditingReqId(null);
       setIsAddingReq(false);
-      setNewReqDraft({ title: "", status: "unclear", reason: "" });
+      setNewReqDraft({ title: "", status: "unclear", category: "feature", reason: "" });
       setResult({
         ...data,
         requirements: (data.requirements || []).map((req, idx) => {
@@ -158,6 +159,19 @@ function App() {
     if (value === "confirmed") return "confirmed";
     if (value === "missing") return "missing";
     return "unclear";
+  };
+
+  const DELIVERABLE_CATEGORIES = new Set(["deliverable", "feature"]);
+
+  const normalizeCategory = (category = "") =>
+    String(category).toLowerCase().trim();
+
+  const isDeliverableRequirement = (req) =>
+    DELIVERABLE_CATEGORIES.has(normalizeCategory(req?.category));
+
+  const formatCategoryLabel = (category = "") => {
+    const clean = normalizeCategory(category);
+    return clean ? clean.replaceAll("_", " ") : "";
   };
 
   const renderStatusIcon = (status) => {
@@ -408,28 +422,8 @@ function App() {
     if (!result) return;
     const reqs = Array.isArray(result.requirements) ? result.requirements : [];
     const briefItems = Array.isArray(result.draft_brief) ? result.draft_brief : [];
-    const rawChecklist = Array.isArray(result.checklist) ? result.checklist : [];
+    const { visible: confirmedChecklist } = getChecklistView(result);
     const sortedQs = getSortedQuestions(result);
-
-    const reqStatusMap = new Map();
-    reqs.forEach(r => {
-      if (r) reqStatusMap.set(String(r.id), normalizeStatus(r.status));
-    });
-
-    const confirmedChecklist = rawChecklist.filter(item => {
-      if (!item) return false;
-      if (item.status !== undefined && item.status !== null && String(item.status).trim() !== "") {
-        if (normalizeStatus(item.status) !== "confirmed") return false;
-      }
-      if (
-        item.requirement_id !== undefined &&
-        item.requirement_id !== null &&
-        String(item.requirement_id).trim() !== ""
-      ) {
-        if (reqStatusMap.get(String(item.requirement_id)) !== "confirmed") return false;
-      }
-      return true;
-    });
 
     const reqLines = reqs.length
       ? reqs.map((r, i) => {
@@ -459,9 +453,9 @@ function App() {
         })
       : ["None"];
 
-    const doneCount = confirmedChecklist.filter(item => Boolean(item.checked)).length;
+    const doneCount = confirmedChecklist.filter(({ item }) => Boolean(item.checked)).length;
     const checklistLines = confirmedChecklist.length
-      ? confirmedChecklist.map(item => {
+      ? confirmedChecklist.map(({ item }) => {
           const mark = item.checked ? "[x]" : "[ ]";
           const tags = [
             item.reviewed ? "Reviewed" : "",
@@ -483,7 +477,7 @@ function App() {
 
     const report = [
       "BRIEFREADY — COMPLETE PROJECT REQUIREMENT REPORT",
-      `Project Type: ${projectTypeLabel}`,
+      ...(result?.project_type ? [`Project Type: ${projectTypeLabel}`] : []),
       `Summary: ${confirmedCount} Confirmed | ${unclearCount} Unclear | ${missingCount} Missing`,
       "",
       "1. ORIGINAL CLIENT REQUEST",
@@ -512,7 +506,7 @@ function App() {
     setEditDraft({
       title: req.title || "",
       status,
-      evidence: req.isUserAdded || status === "missing" ? "" : (req.evidence || ""),
+      category: normalizeCategory(req.category) || "other",
       reason: req.reason ?? req.detail ?? "",
     });
   };
@@ -524,6 +518,7 @@ function App() {
   const saveEditReq = (id) => {
     if (!editDraft.title.trim()) return;
     const cleanStatus = normalizeStatus(editDraft.status);
+    const cleanCategory = normalizeCategory(editDraft.category) || "other";
     const cleanReason = editDraft.reason.trim();
 
     setResult(prev => {
@@ -532,12 +527,13 @@ function App() {
         ...prev,
         requirements: (prev.requirements || []).map(item => {
           if (item.id !== id) return item;
-          const noQuote = item.isUserAdded || cleanStatus === "missing";
           return {
             ...item,
             title: editDraft.title.trim(),
             status: cleanStatus,
-            evidence: noQuote ? "" : editDraft.evidence.trim(),
+            category: cleanCategory,
+            // Preserve original backend quote untouched; never allow fabricated edits
+            evidence: item.isUserAdded ? "" : item.evidence,
             detail: cleanReason,
             reason: cleanReason,
             isEdited: item.isUserAdded ? false : true,
@@ -561,23 +557,25 @@ function App() {
 
   const openAddReq = () => {
     setEditingReqId(null);
-    setNewReqDraft({ title: "", status: "unclear", reason: "" });
+    setNewReqDraft({ title: "", status: "unclear", category: "feature", reason: "" });
     setIsAddingReq(true);
   };
 
   const cancelAddReq = () => {
     setIsAddingReq(false);
-    setNewReqDraft({ title: "", status: "unclear", reason: "" });
+    setNewReqDraft({ title: "", status: "unclear", category: "feature", reason: "" });
   };
 
   const saveNewReq = () => {
     if (!newReqDraft.title.trim()) return;
     const cleanStatus = normalizeStatus(newReqDraft.status);
+    const cleanCategory = normalizeCategory(newReqDraft.category) || "other";
     const cleanReason = newReqDraft.reason.trim();
     const newItem = {
       id: `user-${Date.now()}`,
       title: newReqDraft.title.trim(),
       status: cleanStatus,
+      category: cleanCategory,
       evidence: "",
       detail: cleanReason,
       reason: cleanReason,
@@ -594,7 +592,7 @@ function App() {
       };
     });
     setIsAddingReq(false);
-    setNewReqDraft({ title: "", status: "unclear", reason: "" });
+    setNewReqDraft({ title: "", status: "unclear", category: "feature", reason: "" });
   };
 
   const updateBriefField = (index, value) => {
@@ -729,27 +727,52 @@ function App() {
       if (!prev) return prev;
       const reqs = Array.isArray(prev.requirements) ? prev.requirements : [];
       const current = Array.isArray(prev.checklist) ? prev.checklist : [];
-      const confirmedReqs = reqs.filter(
-        r => r && normalizeStatus(r.status) === "confirmed" && String(r.title || "").trim()
+      const reqMap = new Map();
+      reqs.forEach(r => {
+        if (r) reqMap.set(String(r.id), r);
+      });
+
+      // Only include confirmed requirements categorised as deliverable or feature
+      const confirmedDeliverableReqs = reqs.filter(
+        r =>
+          r &&
+          normalizeStatus(r.status) === "confirmed" &&
+          isDeliverableRequirement(r) &&
+          String(r.title || "").trim()
       );
+
       const customItems = current.filter(
         item => item && (item.isUserAdded || item.source === "user")
       );
+      const matchedKeys = new Set();
 
-      const synced = confirmedReqs.map(req => {
+      const synced = confirmedDeliverableReqs.map(req => {
         const titleKey = String(req.title).trim().toLowerCase();
-        const existing = current.find(
-          item =>
-            item &&
-            !item.isUserAdded &&
-            item.source !== "user" &&
-            ((item.requirement_id != null && String(item.requirement_id) === String(req.id)) ||
-              String(item.text || "").trim().toLowerCase() === titleKey)
-        );
+        const existingIdx = current.findIndex((item, idx) => {
+          if (!item || item.isUserAdded || item.source === "user") return false;
+          const itemKey = getDeliverableKey(item, idx);
+          if (matchedKeys.has(itemKey)) return false;
+          return (
+            (item.requirement_id != null && String(item.requirement_id) === String(req.id)) ||
+            String(item.text || "").trim().toLowerCase() === titleKey
+          );
+        });
+
+        const existing = existingIdx >= 0 ? current[existingIdx] : null;
+        if (existing) {
+          matchedKeys.add(getDeliverableKey(existing, existingIdx));
+        }
+
+        const nextText = existing?.isEdited
+          ? existing.text
+          : req.isEdited
+            ? req.title.trim()
+            : existing?.text || req.title.trim();
+
         return {
           id: existing?.id ?? `sync-${req.id}`,
           requirement_id: req.id,
-          text: existing?.isEdited ? existing.text : req.title.trim(),
+          text: nextText,
           checked: Boolean(existing?.checked),
           reviewed: Boolean(existing?.reviewed),
           status: "confirmed",
@@ -758,9 +781,29 @@ function App() {
         };
       });
 
+      // Preserve edited non-manual items not already matched, unless linked to a deleted/unconfirmed requirement
+      const preservedEditedItems = current.filter((item, idx) => {
+        if (!item || item.isUserAdded || item.source === "user" || !item.isEdited) {
+          return false;
+        }
+        const itemKey = getDeliverableKey(item, idx);
+        if (matchedKeys.has(itemKey)) return false;
+        if (
+          item.requirement_id !== undefined &&
+          item.requirement_id !== null &&
+          String(item.requirement_id).trim() !== ""
+        ) {
+          const linkedReq = reqMap.get(String(item.requirement_id));
+          if (!linkedReq || normalizeStatus(linkedReq.status) !== "confirmed") {
+            return false;
+          }
+        }
+        return true;
+      });
+
       return {
         ...prev,
-        checklist: [...synced, ...customItems],
+        checklist: [...synced, ...preservedEditedItems, ...customItems],
       };
     });
     setEditingDeliverableKey(null);
@@ -1024,7 +1067,13 @@ function App() {
             </div>
             {error && (
               <div className="error-message" role="alert">
-                <AlertCircle size={15}/>{error}
+                <AlertCircle size={15}/>
+                <span className="error-message-text">{error}</span>
+                {request.trim() && !loading && (
+                  <button type="button" className="error-retry-btn" onClick={analyse}>
+                    Retry
+                  </button>
+                )}
               </div>
             )}
             <button
@@ -1058,9 +1107,7 @@ function App() {
             <div>
               <div className="section-kicker">ANALYSIS COMPLETE · REQUIREMENT REVIEW DASHBOARD</div>
               <h2>Your project, made clearer.</h2>
-              <div className="project-type-badge">
-                <span>PROJECT TYPE:</span> <strong>{projectTypeLabel}</strong>
-              </div>
+              {result?.project_type && (<div className="project-type-badge"><span>PROJECT TYPE:</span> <strong>{projectTypeLabel}</strong></div>)}
             </div>
             <div className="results-head-actions">
               <button
@@ -1153,6 +1200,21 @@ function App() {
                       <option value="unclear">Unclear</option>
                       <option value="missing">Missing</option>
                     </select>
+                    <select
+                      value={newReqDraft.category}
+                      onChange={e => setNewReqDraft(prev => ({ ...prev, category: e.target.value }))}
+                      aria-label="New requirement category"
+                    >
+                      <option value="deliverable">Deliverable</option>
+                      <option value="feature">Feature</option>
+                      <option value="content">Content</option>
+                      <option value="design">Design</option>
+                      <option value="timeline">Timeline</option>
+                      <option value="budget">Budget</option>
+                      <option value="constraint">Constraint</option>
+                      <option value="responsibility">Responsibility</option>
+                      <option value="other">Other</option>
+                    </select>
                   </div>
 
                   <textarea
@@ -1211,19 +1273,27 @@ function App() {
                             />
                             <select
                               value={editDraft.status}
-                              onChange={e => {
-                                const nextStatus = e.target.value;
-                                setEditDraft(prev => ({
-                                  ...prev,
-                                  status: nextStatus,
-                                  evidence: isUserAdded || nextStatus === "missing" ? "" : prev.evidence,
-                                }));
-                              }}
+                              onChange={e => setEditDraft(prev => ({ ...prev, status: e.target.value }))}
                               aria-label="Requirement status"
                             >
                               <option value="confirmed">Confirmed</option>
                               <option value="unclear">Unclear</option>
                               <option value="missing">Missing</option>
+                            </select>
+                            <select
+                              value={editDraft.category}
+                              onChange={e => setEditDraft(prev => ({ ...prev, category: e.target.value }))}
+                              aria-label="Requirement category"
+                            >
+                              <option value="deliverable">Deliverable</option>
+                              <option value="feature">Feature</option>
+                              <option value="content">Content</option>
+                              <option value="design">Design</option>
+                              <option value="timeline">Timeline</option>
+                              <option value="budget">Budget</option>
+                              <option value="constraint">Constraint</option>
+                              <option value="responsibility">Responsibility</option>
+                              <option value="other">Other</option>
                             </select>
                           </div>
 
@@ -1232,18 +1302,16 @@ function App() {
                               User-added item — client quotation is disabled so it is never shown as original client wording.
                             </small>
                           ) : (
-                            <input
-                              type="text"
-                              value={editDraft.evidence}
-                              disabled={editDraft.status === "missing"}
-                              onChange={e => setEditDraft(prev => ({ ...prev, evidence: e.target.value }))}
-                              placeholder={
-                                editDraft.status === "missing"
-                                  ? "Disabled for Missing items (shown as Not specified)"
-                                  : "Exact source quotation from client request"
-                              }
-                              aria-label="Source quotation"
-                            />
+                            <div className="req-readonly-quote" aria-label="Original source quotation (read-only)">
+                              <span className="req-readonly-quote-label">ORIGINAL SOURCE QUOTE · READ-ONLY</span>
+                              <p>
+                                {editDraft.status === "missing"
+                                  ? "Not specified (To be confirmed)"
+                                  : String(r.evidence || "").trim()
+                                    ? `“${r.evidence}”`
+                                    : "Not specified"}
+                              </p>
+                            </div>
                           )}
 
                           <textarea
@@ -1281,6 +1349,9 @@ function App() {
                                 {renderStatusIcon(status)}
                                 {status.replace("_", " ")}
                               </span>
+                              {r.category && (
+                                <span className="category-badge">{formatCategoryLabel(r.category)}</span>
+                              )}
                               {isUserAdded && (
                                 <span className="source-badge user-added">User-added</span>
                               )}
