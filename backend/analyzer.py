@@ -86,7 +86,11 @@ decisions. Low is optional clarification. Use plain language.
 """
 
 STATED_PROMPT = COMMON_PROMPT + """
-Extract up to 14 stated requirements. Each must have a nonempty evidence
+Extract up to 14 stated requirements. Split the concrete deliverable from
+subjective descriptions even when several adjectives precede it. For example,
+"modern, user-friendly food delivery website" confirms "food delivery website".
+Put "modern, user-friendly" in a separate unclear design item. Never classify
+an entire deliverable as unclear only because its style is vague. Each must have a nonempty evidence
 string copied verbatim from one continuous portion of the original request.
 Keep original spelling, punctuation and case. Use the shortest sufficient quote.
 Extract deliverables, features, scope, responsibilities, dates and constraints.
@@ -112,7 +116,14 @@ groups. Include every numbered item that already describes the same conflict,
 even if it is already unclear. Preserve unrelated facts. Give a title, explanation and one neutral
 question. Return an empty conflicts list if none exist.
 
-Identify up to 8 important missing decisions. Output null evidence for each.
+Walk through the requested workflow from start to finish. For each handoff,
+check whether the actor and outcome are settled. Ask about the most important
+unresolved decisions first. In an ordering system, who accepts the order?
+For actual delivery, who delivers and which addresses qualify? A menu alone
+does not imply delivery. A brand asset does not settle who writes the content.
+Review what counts as finished. Only return an empty missing_items list when
+no material gaps remain. Never pad a complete request with optional features.
+Identify up to 5 important missing decisions. Output null evidence for each.
 Do not repeat a decision already confirmed, unclear or conflicting. For example,
 if ASAP is unclear, do not add another missing deadline. Skip payment method
 questions while payment itself is disputed.
@@ -249,12 +260,21 @@ def request_structured(client, payload, prompt, response_class, validator,
                 raise AnalysisError("Empty AI response.")
             if getattr(response.choices[0], "finish_reason", None) == "length":
                 raise AnalysisError("Output truncated. Use fewer, shorter items.")
-            result = response_class.model_validate_json(response.choices[0].message.content)
+            raw = json.loads(response.choices[0].message.content)
+            if isinstance(raw, dict):
+                rows = raw.get("items" if response_class is ExtractionResult else "missing_items")
+                if isinstance(rows, list):
+                    for row in rows:
+                        if isinstance(row, dict) and row.get("status") in ("unclear", "missing") and row.get("priority") is None:
+                            row["priority"] = "medium"
+            result = response_class.model_validate(raw)
             if response_class is ExtractionResult:
                 result = normalize_stated(result)
             validator(result)
             print(f"[BriefReady] {pass_name} successful.", flush=True)
             return result
+        except json.JSONDecodeError:
+            reason = "Invalid JSON."
         except ValidationError as exc:
             reason = ", ".join(e["type"] for e in exc.errors(include_input=False))
         except AnalysisError as exc:
@@ -326,8 +346,154 @@ def apply_review(stated, review, original_request):
     return result
 
 
+
+# Local coverage checks only ask questions. They never create a confirmed fact.
+# Each entry describes a decision, cues that it has already been addressed,
+# and the question to ask if the input is silent.
+_DELIVERY = (
+    ("responsibility", "Delivery responsibility",
+     r"\b(?:couriers?|drivers?|riders?|delivery (?:partners?|providers?|staff|team|agents?|fleet|responsibility|service providers?)|in.house delivery|self.delivery|third.party delivery|who (?:will )?(?:deliver|handle delivery)|(?:restaurants?|we|staff|team|partners?) (?:will |shall )?(?:handle |manage |do )?deliver(?:y|ies|s)?|delivered by|fulfilled by|own fleet|logistics partner)\b",
+     "Who will deliver orders, and how will they receive each order?"),
+    ("scope", "Delivery coverage",
+     r"\b(?:delivery (?:areas?|zones?|radius|coverage|locations?|regions?|range|boundaries)|service areas?|where (?:can|will|do)|postcodes?|zip codes?|pin ?codes?|(?:deliver(?:y|ies)?|serving|serve) (?:only )?(?:in|to|within|across|throughout)|within \d+|nationwide|citywide|worldwide|local only|(?:km|miles?) radius)\b",
+     "Which locations should customers be able to order from for delivery?"),
+    ("feature", "Order handling",
+     r"\b(?:order (?:management|handling|processing|acceptance|fulfilment|fulfillment|notifications?|dashboard)|(?:receive|accept|manage|reject|process|confirm|forward|route|handle|fulfil|fulfill)(?:s|ing)? (?:the |incoming |new |customer )?orders?|orders? (?:are |will be |go |sent |goes |via |by |to )|restaurant dashboard|point.of.sale|POS)\b",
+     "How should restaurants receive and accept or decline incoming orders?"),
+)
+_GENERAL = (
+    ("timeline", "Delivery timeline",
+     r"\b(?:deadline|timeline|timeframe|due|launch date|by (?:the |next )?(?:\d|monday|friday|january|february|march|april|may|june|july|august|september|october|november|december)\w*|before |within \d+ (?:hours?|days?|weeks?|months?)|soon|urgent\w*|quickly|asap|rush|today|tomorrow|days?|weeks?|months?|q[1-4]|20\d\d|next (?:monday|friday)|no time limit)\b",
+     "When do you need the first usable version?"),
+    ("acceptance_criteria", "Definition of done",
+     r"\b(?:acceptance|sign.off|definition of done|approved when|complete when|done when|ready when|success criteria|must pass|considered (?:complete|done)|final approval|approval criteria|accept when|passes all|go.live criteria)\b",
+     "What must work for you to approve the finished project?"),
+)
+
+
+def coverage_check(result, original):
+    """Supplement incomplete reviews without imposing a minimum gap count."""
+    items = list(result.items)
+    if not items:
+        raise AnalysisError("No reliable requirements or questions returned.")
+    # Skip tentative or excluded workflows. The model handles nuanced cases.
+    delivery = re.search(
+        r"\b(?:food|meal|grocery|pizza|restaurant)[ -]deliver(?:y|ies)\b"
+        r"|\b(?:deliver (?:food|meals|groceries)|orders? for delivery)\b", original, re.I)
+    excluded = re.search(
+        r"\b(?:pickup.only|pick.up.only|collection.only|no (?:\w+ ){0,3}deliver(?:y|ies)|"
+        r"(?:without|exclude|excluding|avoid|never|don't|do not|not|maybe|might|possibly|optional) (?:\w+ ){0,4}delivery|"
+        r"delivery (?:is )?(?:optional|excluded|not|out of scope)|menu.only|informational only|"
+        r"landing page|mockup|logo only|no (?:online )?order(?:s|ing))\b", original, re.I)
+    ordering = re.search(r"\b(?:place orders?|order food|order online|checkout|cart|order meals?|ordering)\b", original, re.I)
+    build = re.search(r"\b(?:website|app|application|platform|system|portal|dashboard|software|web ?site)\b", original, re.I)
+    rules = []
+    if delivery and ordering and build and not excluded and any(i.status == "confirmed" for i in items):
+        rules.extend(_DELIVERY)
+    if build and any(i.category in ("feature", "deliverable", "scope") for i in items):
+        rules.extend(_GENERAL)
+    # Repair a narrow failure mode: an explicit build instruction with a
+    # vague style adjective was returned as just one unclear requirement.
+    # Require an affirmative request and keep all conflicts/conditions intact.
+    if not re.search(r"\b(?:if|or|uncertain|unsure|undecided|either|except|possibly|considering|tentative|might|maybe|possibly|instead|not sure|optional|unless|don't|do not|no longer|cancel|without a website|rather than)\b", original, re.I):
+        match = re.match(
+            r"(?i)^\s*(?:please\s+)?(?:build|create|develop|i need|we need|we want|i want)\s+"
+            r"(?:a|an)\s+(?P<style>(?:(?:modern|simple|user[- ]friendly|clean|sleek|intuitive)(?:,\s*|\s+)(?:and\s+)?)+)"
+            r"(?P<product>(?:(?:food delivery|booking|restaurant|bakery|portfolio|salon|event registration|appointment booking) )?(?:website|app|application|portal|dashboard))\b",
+            original,
+        )
+        if match and not any(i.category == "deliverable" and i.status == "confirmed" for i in items):
+            for pos, item in enumerate(items):
+                if (item.category == "deliverable" and item.status == "unclear"
+                        and match["product"] in item.evidence
+                        and match["style"].strip() in item.evidence
+                        and re.search(r"\b(?:modern|simple|user[- ]friendly|clean|sleek|intuitive|style|design|look)\b", item.question, re.I)
+                        and not re.search(r"conflict|contradict", item.detail, re.I)):
+                    product = match["product"]
+                    items[pos] = item.model_copy(update={
+                        "category": "design", "title": "Design and usability",
+                        "evidence": match["style"].strip(),
+                        "detail": "The requested style needs clarification.",
+                    })
+                    items.insert(pos, ExtractedItem(
+                        category="deliverable", title=product, detail=f"Build a {product}.",
+                        status="confirmed", evidence=product, question=None, priority=None,
+                    ))
+                    break
+    pending = [i for i in items if i.status != "confirmed"]
+    topics = "\n".join(f"{i.title} {i.question or ''}" for i in pending)
+    additions = []
+    for category, title, cues, question in rules:
+        if any(i.title.strip().casefold() == title.casefold() for i in items):
+            continue
+        if re.search(cues, original, re.I) or re.search(cues, topics, re.I):
+            continue
+        if category in ("timeline", "acceptance_criteria") and any(i.category == category for i in items):
+            continue
+        if title == "Delivery responsibility" and re.search(r"\b(?:delivery logistics|delivery assignment|handles? deliveries|fulfill(?:s)? deliveries)\b", topics, re.I):
+            continue
+        if title == "Delivery coverage" and re.search(r"\b(?:areas?|zones?|locations?|regions?|coverage|radius)\b", topics, re.I):
+            continue
+        if title == "Order handling" and re.search(r"\b(?:incoming orders|order workflow|restaurant orders)\b", topics, re.I):
+            continue
+        additions.append(ExtractedItem(
+            category=category, title=title, status="missing", evidence=None,
+            detail=f"{title} needs a client decision.", question=question,
+            priority="medium" if category == "acceptance_criteria" else "high",
+        ))
+
+    # Restore overlooked subjective wording, with evidence copied from the input.
+    vague = (
+        (r"modern|user[- ]friendly|intuitive|simple|clean|sleek",
+         "design", "Design and usability", "Can you share an example and describe what users should find easy?"),
+        (r"asap|quickly|soon|urgent(?:ly)?", "timeline", "Timing",
+         "What specific date should we plan for?"),
+        (r"affordable|cheap|low[- ]cost", "budget", "Budget range",
+         "What budget range should we work within?"),
+        (r"easy to manage", "responsibility", "Ongoing management",
+         "Who will manage it, and what should they be able to change?"),
+    )
+    for pattern, category, title, question in vague:
+        if not build:
+            break
+        matches = list(re.finditer(r"\b(?:" + pattern + r")\b", original, re.I))
+        if not matches or any(i.status == "unclear" and (
+                i.category == category and category in ("timeline", "budget")
+                or re.search(r"\b(?:" + pattern + r")\b", i.evidence or "", re.I)
+        ) for i in items):
+            continue
+        match = matches[0]
+        if re.search(r"\b(?:not|no|avoid|without|never|isn't)\s+$", original[:match.start()], re.I):
+            continue
+        if category in ("timeline", "budget") and any(
+                i.category == category and i.status == "confirmed" for i in items):
+            continue
+        if category in ("timeline", "budget"):
+            additions = [i for i in additions if i.category != category]
+            items = [i for i in items if not (i.status == "missing" and i.category == category)]
+        quote = match.group()
+        additions.append(ExtractedItem(
+            category=category, title=title, detail=f'Clarify what “{quote}” means for this project.',
+            status="unclear", evidence=quote, question=question,
+            priority="high" if category in ("timeline", "budget") else "medium",
+        ))
+    # Keep the response bounded and retain all model-reviewed conflicts.
+    missing_count = sum(i.status == "missing" for i in items)
+    for item in additions:
+        if any((i.question or "").strip().casefold() == item.question.casefold() for i in items):
+            continue
+        if item.status == "missing" and missing_count >= 8:
+            continue
+        if item.status == "missing":
+            missing_count += 1
+        items.append(item)
+    result = ExtractionResult(items=items)
+    validate_extraction(result, original, max_items=27)
+    return result
+
+
 def extract_requirements(original_request):
-    client = get_client()
+    client = get_client().with_options(max_retries=0)
     stated = request_structured(
         client=client, payload={"project_request": original_request},
         prompt=STATED_PROMPT, response_class=ExtractionResult,
@@ -354,9 +520,10 @@ def extract_requirements(original_request):
         pass_name="requirement_review", max_tokens=2300,
         allowed_statuses=["missing"],
     )
-    print(f"[BriefReady] Conflicts: {len(review.conflicts)} | Missing: {len(review.missing_items)}",
-          flush=True)
-    return apply_review(stated, review, original_request)
+    checked = coverage_check(apply_review(stated, review, original_request), original_request)
+    missing = sum(i.status == "missing" for i in checked.items)
+    print(f"[BriefReady] Conflicts: {len(review.conflicts)} | Missing: {missing}", flush=True)
+    return checked
 
 
 def analyze_project(original_request):
@@ -385,6 +552,10 @@ def analyze_project(original_request):
             ))
     priority_order = {"high": 0, "medium": 1, "low": 2}
     questions.sort(key=lambda q: priority_order[q.priority])
+    # Keep a short client-facing list while retaining every decision in the brief.
+    questions = questions[:6]
+    for number, question in enumerate(questions, 1):
+        question.id = f"Q{number}"
     return AnalyzeResponse(
         original_request=original_request, requirements=requirements,
         draft_brief=draft_brief, checklist=checklist, questions=questions,
