@@ -144,6 +144,9 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   const conflictRef = useRef(false);
   const cursorRef = useRef(0);
   const activeTabRef = useRef(true);
+  const inFlightSaveRef = useRef(null);
+  const isPollingRef = useRef(false);
+  const seenEventIdsRef = useRef(new Set());
 
   const pushToast = useCallback((message, tone = "info") => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -168,10 +171,14 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   }, []);
 
   const clearAutosaveTimer = () => {
+  
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
+  };
+  const jumpTo = (id) => {
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const performSave = useCallback(async (overrideRevision = null, overrideContent = null) => {
@@ -191,62 +198,70 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     setSaveState("saving");
     setSaveError("");
 
-    try {
-      const saved = await updateProject(projectId, token, {
-        expectedRevision,
-        content: payloadContent,
-      });
+    const savePromise = (async () => {
+      try {
+        const saved = await updateProject(projectId, token, {
+          expectedRevision,
+          content: payloadContent,
+        });
 
-      projectRef.current = saved;
-      setProject(saved);
-      conflictRef.current = false;
-      setConflictServer(null);
-      setRemoteUpdateNotice(false);
+        projectRef.current = saved;
+        setProject(saved);
+        conflictRef.current = false;
+        setConflictServer(null);
+        setRemoteUpdateNotice(false);
 
-      if (editSeqRef.current === saveSeq || overrideContent !== null) {
-        const synced = cloneContent(saved.content);
-        draftRef.current = synced;
-        setDraft(synced);
-        isDirtyRef.current = false;
-        setSaveState("saved");
-      } else {
-        isDirtyRef.current = true;
-        setSaveState("dirty");
-        pendingFollowupRef.current = true;
-      }
-
-      isSavingRef.current = false;
-      if (pendingFollowupRef.current) {
-        pendingFollowupRef.current = false;
-        saveTimerRef.current = setTimeout(() => {
-          performSave();
-        }, 400);
-      }
-      return saved;
-    } catch (err) {
-      isSavingRef.current = false;
-      pendingFollowupRef.current = false;
-      if (err.status === 409) {
-        conflictRef.current = true;
-        setSaveState("conflict");
-        setSaveError(err.message);
-        pushToast("Revision conflict detected. Your unsaved draft was preserved.", "warn");
-      } else if (err.status === 423) {
-        setSaveState("error");
-        setSaveError(err.message);
-        try {
-          const latest = await fetchProject(projectId, token);
-          projectRef.current = latest;
-          setProject(latest);
-        } catch {
-          // keep current view
+        if (editSeqRef.current === saveSeq) {
+          const synced = cloneContent(saved.content);
+          draftRef.current = synced;
+          setDraft(synced);
+          isDirtyRef.current = false;
+          setSaveState("saved");
+        } else {
+          isDirtyRef.current = true;
+          setSaveState("dirty");
+          pendingFollowupRef.current = true;
         }
-      } else {
-        setSaveState("error");
-        setSaveError(err.message || "Could not save changes.");
+
+        isSavingRef.current = false;
+        if (pendingFollowupRef.current && activeTabRef.current) {
+          pendingFollowupRef.current = false;
+          saveTimerRef.current = setTimeout(() => {
+            performSave();
+          }, 400);
+        }
+        return saved;
+      } catch (err) {
+        isSavingRef.current = false;
+        pendingFollowupRef.current = false;
+        if (err.status === 409) {
+          conflictRef.current = true;
+          setConflictServer(null);
+          setSaveState("conflict");
+          setSaveError(err.message);
+          pushToast("Revision conflict detected. Your unsaved draft was preserved.", "warn");
+        } else if (err.status === 423) {
+          setSaveState("error");
+          setSaveError(err.message);
+          try {
+            const latest = await fetchProject(projectId, token);
+            projectRef.current = latest;
+            setProject(latest);
+          } catch {
+            // keep current view
+          }
+        } else {
+          setSaveState("error");
+          setSaveError(err.message || "Could not save changes.");
+        }
+        return null;
       }
-      return null;
-    }
+    })().finally(() => {
+      inFlightSaveRef.current = null;
+    });
+
+    inFlightSaveRef.current = savePromise;
+    return savePromise;
   }, [projectId, token, pushToast]);
 
   const applyDraftChange = useCallback((updater) => {
@@ -269,56 +284,68 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   }, [performSave]);
 
   const drainActivity = useCallback(async (isInitial) => {
-    let pages = 0;
-    const collected = [];
-    let hasMore = true;
+    if (isPollingRef.current) return;
+    isPollingRef.current = true;
+    try {
+      let pages = 0;
+      const collected = [];
+      let hasMore = true;
 
-    while (hasMore && pages < 10) {
-      const page = await fetchActivity(projectId, token, cursorRef.current);
-      const events = Array.isArray(page?.events) ? page.events : [];
-      if (events.length > 0) {
-        collected.push(...events);
-      }
-      if (typeof page?.next_after === "number" && page.next_after >= cursorRef.current) {
-        cursorRef.current = page.next_after;
-      }
-      hasMore = Boolean(page?.has_more);
-      pages += 1;
-    }
-
-    if (collected.length === 0) return;
-
-    setActivityEvents((prev) => {
-      const seen = new Set(prev.map((e) => e.id));
-      const fresh = collected.filter((e) => !seen.has(e.id));
-      return [...prev, ...fresh];
-    });
-
-    if (isInitial) return;
-
-    const myRole = projectRef.current?.role;
-    const otherPartyEvents = collected.filter((e) => e.actor && e.actor !== myRole);
-
-    if (otherPartyEvents.length > 0) {
-      setUnreadCount((c) => c + otherPartyEvents.length);
-      const latest = otherPartyEvents[otherPartyEvents.length - 1];
-      const summary =
-        Array.isArray(latest.changes) && latest.changes.length > 0
-          ? latest.changes[0]
-          : latest.action || "updated the project";
-      const actorLabel = latest.actor === "developer" ? "Developer" : "Client";
-      pushToast(`${actorLabel}: ${summary}`, "info");
-
-      if (!isDirtyRef.current && !isSavingRef.current && !conflictRef.current) {
-        try {
-          const refreshed = await fetchProject(projectId, token);
-          syncServerProject(refreshed, true);
-        } catch {
-          // next poll retries
+      while (hasMore && pages < 10) {
+        const page = await fetchActivity(projectId, token, cursorRef.current);
+        const events = Array.isArray(page?.events) ? page.events : [];
+        if (events.length > 0) {
+          collected.push(...events);
         }
-      } else {
-        setRemoteUpdateNotice(true);
+        if (typeof page?.next_after === "number" && page.next_after >= cursorRef.current) {
+          cursorRef.current = page.next_after;
+        }
+        hasMore = Boolean(page?.has_more);
+        pages += 1;
       }
+
+      if (!activeTabRef.current || collected.length === 0) return;
+
+      const fresh = [];
+      for (const e of collected) {
+        if (e?.id != null && !seenEventIdsRef.current.has(e.id)) {
+          seenEventIdsRef.current.add(e.id);
+          fresh.push(e);
+        }
+      }
+      if (fresh.length === 0) return;
+      setActivityEvents((prev) => [...prev, ...fresh]);
+
+      if (isInitial) return;
+
+      const myRole = projectRef.current?.role;
+      const otherPartyEvents = fresh.filter((e) => e.actor && e.actor !== myRole);
+
+      if (otherPartyEvents.length > 0) {
+        setUnreadCount((c) => c + otherPartyEvents.length);
+        const latest = otherPartyEvents[otherPartyEvents.length - 1];
+        const summary =
+          Array.isArray(latest.changes) && latest.changes.length > 0
+            ? latest.changes[0]
+            : latest.action || "updated the project";
+        const actorLabel = latest.actor === "developer" ? "Developer" : "Client";
+        pushToast(`${actorLabel}: ${summary}`, "info");
+
+        if (!isDirtyRef.current && !isSavingRef.current && !conflictRef.current) {
+          try {
+            const refreshed = await fetchProject(projectId, token);
+            if (activeTabRef.current && !isDirtyRef.current && !isSavingRef.current && !conflictRef.current) {
+              syncServerProject(refreshed, true);
+            }
+          } catch {
+            // next poll retries
+          }
+        } else {
+          setRemoteUpdateNotice(true);
+        }
+      }
+    } finally {
+      isPollingRef.current = false;
     }
   }, [projectId, token, pushToast, syncServerProject]);
 
@@ -334,6 +361,8 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     setLoadError("");
     setLoadErrorStatus(0);
     cursorRef.current = 0;
+    seenEventIdsRef.current = new Set();
+    setActivityEvents([]);
 
     try {
       const data = await fetchProject(projectId, token);
@@ -363,7 +392,35 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   }, [loadInitial]);
 
   useEffect(() => {
-    if (!project || !token) return undefined;
+    const onBeforeUnload = (e) => {
+      if (isDirtyRef.current || isSavingRef.current) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
+
+  const handleBackHomeClick = async () => {
+    if (isDirtyRef.current && projectRef.current?.can_edit && !conflictRef.current) {
+      const saved = await performSave();
+      if (!saved && !window.confirm("Your latest changes could not be saved. Leave anyway?")) {
+        return;
+      }
+    } else if (
+      (isDirtyRef.current || isSavingRef.current) &&
+      !window.confirm("You have unsaved changes. Leave this dashboard anyway?")
+    ) {
+      return;
+    }
+    onBackHome();
+  };
+
+  const hasProject = Boolean(project);
+
+  useEffect(() => {
+    if (!hasProject || !token) return undefined;
 
     const poll = () => {
       if (document.visibilityState === "visible") {
@@ -381,7 +438,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
       clearInterval(intervalId);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [project, token, drainActivity]);
+  }, [hasProject, token, drainActivity]);
 
   const handleManualRefresh = async () => {
     if (isDirtyRef.current && !window.confirm("Discard unsaved local edits and load the latest server version?")) {
@@ -435,6 +492,15 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
     try {
       let revisionToApprove = projectRef.current.revision;
+      if (inFlightSaveRef.current) {
+        await inFlightSaveRef.current;
+        revisionToApprove = projectRef.current.revision;
+      }
+      if (conflictRef.current) {
+        setActionError("Resolve the revision conflict before approving this project.");
+        setActionBusy("");
+        return;
+      }
       if (isDirtyRef.current) {
         const saved = await performSave();
         if (!saved) {
@@ -442,6 +508,11 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
           return;
         }
         revisionToApprove = saved.revision;
+      }
+      if (isDirtyRef.current) {
+        setActionError("You made edits while saving. Wait until saved, then click Approve again.");
+        setActionBusy("");
+        return;
       }
 
       const updated = await approveProject(projectId, token, revisionToApprove);
@@ -479,6 +550,13 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   const handleReopen = async (e) => {
     e.preventDefault();
     if (!project || actionBusy) return;
+
+    if (
+      isDirtyRef.current &&
+      !window.confirm("You have unsaved local edits. Reopening will reload from the server and discard them. Continue?")
+    ) {
+      return;
+    }
 
     let editDeadline = null;
     if (reopenDeadlineLocal.trim()) {
@@ -822,7 +900,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
       <header className="portal-topbar">
         <div className="portal-topbar-inner">
           <div className="portal-topbar-left">
-            <button type="button" className="portal-home-btn" onClick={onBackHome}>
+            <button type="button" className="portal-home-btn" onClick={handleBackHomeClick}>
               <Layers3 size={16} /> BRIEF<strong>READY</strong>
             </button>
             <span className={`portal-role-pill ${project.role}`}>
@@ -858,8 +936,11 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               type="button"
               className={`portal-icon-btn bell ${unreadCount > 0 ? "has-unread" : ""}`}
               onClick={() => {
-                setShowActivity((v) => !v);
-                setUnreadCount(0);
+                setShowActivity((v) => {
+                  const next = !v;
+                  if (next) setUnreadCount(0);
+                  return next;
+                });
               }}
               aria-label="Toggle activity notifications"
             >
@@ -1123,11 +1204,11 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
         {/* Quick Section Nav */}
         <nav className="portal-jump-nav" aria-label="Dashboard sections">
-          <a href="#pd-overview">Overview</a>
-          <a href="#pd-requirements">Requirements</a>
-          <a href="#pd-brief">Brief &amp; Deliverables</a>
-          <a href="#pd-questions">Questions &amp; Answers</a>
-          <a href="#pd-design">Design &amp; References</a>
+          <button type="button" onClick={() => jumpTo("pd-overview")}>Overview</button>
+          <button type="button" onClick={() => jumpTo("pd-requirements")}>Requirements</button>
+          <button type="button" onClick={() => jumpTo("pd-brief")}>Brief &amp; Deliverables</button>
+          <button type="button" onClick={() => jumpTo("pd-questions")}>Questions &amp; Answers</button>
+          <button type="button" onClick={() => jumpTo("pd-design")}>Design &amp; References</button>
         </nav>
 
         {/* 1. Overview */}
@@ -1818,6 +1899,8 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                   <button
                     type="button"
                     className="portal-btn secondary small"
+                    disabled={(draft.polls?.length || 0) >= 30}
+                    title={(draft.polls?.length || 0) >= 30 ? "Maximum of 30 polls reached" : undefined}
                     onClick={() => {
                       setIsAddingPoll(true);
                       setPollFormError("");
@@ -1833,6 +1916,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               <div className="portal-inline-form">
                 <input
                   type="text"
+                  maxLength={500}
                   value={newPollQuestion}
                   onChange={(e) => setNewPollQuestion(e.target.value)}
                   placeholder="Poll question (e.g. Which layout feels right?)"
@@ -1914,6 +1998,8 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                 <button
                   type="button"
                   className="portal-btn secondary small"
+                  disabled={(draft.references?.length || 0) >= 50}
+                  title={(draft.references?.length || 0) >= 50 ? "Maximum of 50 references reached" : undefined}
                   onClick={() => {
                     setIsAddingRef(true);
                     setRefFormError("");
@@ -1946,6 +2032,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                   </select>
                   <input
                     type="text"
+                    maxLength={160}
                     value={newRef.label}
                     onChange={(e) => setNewRef((p) => ({ ...p, label: e.target.value }))}
                     placeholder="Label (e.g. Primary colour)"
@@ -1969,6 +2056,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                 ) : (
                   <input
                     type="text"
+                    maxLength={2000}
                     value={newRef.value}
                     onChange={(e) => setNewRef((p) => ({ ...p, value: e.target.value }))}
                     placeholder={

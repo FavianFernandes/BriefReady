@@ -113,7 +113,7 @@ export default function GenerateDashboardModal({
       aria-modal="true"
       aria-labelledby="generate-modal-title"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !submitting) onClose();
+        if (e.target === e.currentTarget && !submitting && !created) onClose();
       }}
     >
       <div className="portal-modal">
