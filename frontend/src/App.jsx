@@ -7,6 +7,9 @@ import {
 } from "lucide-react";
 import SolarinSphere from "./components/SolarinSphere";
 import meetingIllustration from "./assets/client-dev-meeting.png";
+import GenerateDashboardModal from "./components/GenerateDashboardModal";
+import ProjectDashboard from "./components/ProjectDashboard";
+import { parseProjectRoute } from "./services/portalApi";
 import "./App.css";
 
 function buildChainLinks(p0, p2, count = 20) {
@@ -61,7 +64,10 @@ function App() {
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [projectRoute, setProjectRoute] = useState(() => parseProjectRoute());
+  const [showGenerateModal, setShowGenerateModal] = useState(false);
   const [activePage, setActivePage] = useState(() => {
+    if (parseProjectRoute()) return "project";
     const h = window.location.hash.replace(/^#/, "");
     return ["workspace", "analysis-result", "review", "workflow", "roadmap"].includes(h)
       ? "workspace"
@@ -75,7 +81,14 @@ function App() {
   );
 
   useEffect(() => {
-    const onHashChange = () => {
+    const syncRoute = () => {
+      const nextProject = parseProjectRoute();
+      if (nextProject) {
+        setProjectRoute(nextProject);
+        setActivePage("project");
+        return;
+      }
+      setProjectRoute(null);
       const h = window.location.hash.replace(/^#/, "");
       if (["workspace", "analysis-result", "review", "workflow", "roadmap"].includes(h)) {
         pendingScrollRef.current = h;
@@ -84,8 +97,12 @@ function App() {
         setActivePage("home");
       }
     };
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    window.addEventListener("hashchange", syncRoute);
+    window.addEventListener("popstate", syncRoute);
+    return () => {
+      window.removeEventListener("hashchange", syncRoute);
+      window.removeEventListener("popstate", syncRoute);
+    };
   }, []);
 
   useEffect(() => {
@@ -263,20 +280,38 @@ function App() {
     reason: "",
   });
 
+  const openProjectRoute = (projectId, token, newTab = false) => {
+    const url = `/project/${encodeURIComponent(projectId)}#token=${encodeURIComponent(token)}`;
+    if (newTab) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    setShowGenerateModal(false);
+    setMenuOpen(false);
+    window.history.pushState(null, "", url);
+    setProjectRoute({ projectId, token });
+    setActivePage("project");
+    window.scrollTo({ top: 0, behavior: "auto" });
+  };
+
   const goHome = () => {
     setMenuOpen(false);
-    if (window.location.hash !== "#home") {
-      window.history.pushState(null, "", "#home");
+    setShowGenerateModal(false);
+    if (projectRoute || window.location.pathname !== "/" || window.location.hash !== "#home") {
+      window.history.pushState(null, "", "/#home");
     }
+    setProjectRoute(null);
     setActivePage("home");
     window.scrollTo({ top: 0, behavior: "auto" });
   };
 
   const openWorkspace = () => {
     setMenuOpen(false);
-    if (window.location.hash !== "#workspace") {
-      window.history.pushState(null, "", "#workspace");
+    setShowGenerateModal(false);
+    if (projectRoute || window.location.pathname !== "/" || window.location.hash !== "#workspace") {
+      window.history.pushState(null, "", "/#workspace");
     }
+    setProjectRoute(null);
     if (activePage !== "workspace") {
       pendingScrollRef.current = "focus-input";
       setActivePage("workspace");
@@ -292,9 +327,11 @@ function App() {
       goHome();
       return;
     }
-    if (window.location.hash !== `#${id}`) {
-      window.history.pushState(null, "", `#${id}`);
+    setShowGenerateModal(false);
+    if (projectRoute || window.location.pathname !== "/" || window.location.hash !== `#${id}`) {
+      window.history.pushState(null, "", `/#${id}`);
     }
+    setProjectRoute(null);
     if (activePage !== "workspace") {
       pendingScrollRef.current = id;
       setActivePage("workspace");
@@ -1059,6 +1096,16 @@ function App() {
   const originalRequestText =
     result?.original_request || submittedRequest || "Original request unavailable.";
 
+  if (activePage === "project" && projectRoute) {
+    return (
+      <ProjectDashboard
+        projectId={projectRoute.projectId}
+        token={projectRoute.token}
+        onBackHome={goHome}
+      />
+    );
+  }
+
   return (
     <main className={activePage === "home" ? "is-home" : "is-workspace"}>
       {/* Floating minimal top bar matching reference */}
@@ -1473,7 +1520,7 @@ function App() {
               </button>
               <button
                 type="button"
-                className="primary-report-btn"
+                className="secondary-button"
                 onClick={copyCompleteReport}
               >
                 <ClipboardList size={15}/>{" "}
@@ -1482,6 +1529,13 @@ function App() {
                   : copiedKey === "report-error"
                     ? "Copy failed"
                     : "Copy Complete Report"}
+              </button>
+              <button
+                type="button"
+                className="primary-report-btn"
+                onClick={() => setShowGenerateModal(true)}
+              >
+                <Layers3 size={15}/> Generate Dashboard
               </button>
             </div>
           </div>
@@ -2192,7 +2246,36 @@ function App() {
               })()}
             </article>
           </div>
+
+          <div className="generate-dashboard-banner">
+            <div className="generate-dashboard-copy">
+              <h3>Turn this edited report into a shared client portal</h3>
+              <p>
+                Creates separate developer and client links with saved requirements, brief,
+                deliverables, client answers, design polls, references, autosave, activity
+                notifications, and mutual approval locking.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="primary-report-btn"
+              onClick={() => setShowGenerateModal(true)}
+            >
+              <Layers3 size={15}/> Generate Dashboard <ArrowRight size={15}/>
+            </button>
+          </div>
         </section>
+      )}
+
+      {showGenerateModal && result && (
+        <GenerateDashboardModal
+          result={result}
+          originalRequestText={originalRequestText}
+          visibleChecklist={getChecklistView(result).visible}
+          projectTypeLabel={projectTypeLabel}
+          onClose={() => setShowGenerateModal(false)}
+          onOpenLink={openProjectRoute}
+        />
       )}
 
       {/* ============ PROBLEM COMPARISON ============ */}

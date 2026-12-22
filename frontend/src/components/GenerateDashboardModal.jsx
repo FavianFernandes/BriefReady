@@ -1,0 +1,311 @@
+import { useState } from "react";
+import {
+  AlertCircle,
+  Calendar,
+  Check,
+  Copy,
+  ExternalLink,
+  KeyRound,
+  Layers3,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import {
+  buildPortalLinks,
+  copyToClipboard,
+  createProject,
+  createStarterPolls,
+  isFutureIso,
+  serializeReportFromApp,
+  toIsoWithOffset,
+} from "../services/portalApi";
+import "./ProjectDashboard.css";
+
+function suggestTitle(result, projectTypeLabel) {
+  const fromBrief = Array.isArray(result?.draft_brief)
+    ? result.draft_brief.find((b) =>
+        /project|title|website|product/i.test(String(b?.label || ""))
+      )?.value
+    : "";
+  const candidate =
+    String(fromBrief || "").trim() ||
+    (projectTypeLabel && projectTypeLabel !== "Not identified"
+      ? `${projectTypeLabel.charAt(0).toUpperCase()}${projectTypeLabel.slice(1)} Project`
+      : "");
+  return candidate.slice(0, 120) || "New BriefReady Project";
+}
+
+export default function GenerateDashboardModal({
+  result,
+  originalRequestText,
+  visibleChecklist,
+  projectTypeLabel,
+  onClose,
+  onOpenLink,
+}) {
+  const [title, setTitle] = useState(() => suggestTitle(result, projectTypeLabel));
+  const [deadlineLocal, setDeadlineLocal] = useState("");
+  const [includeStarterPolls, setIncludeStarterPolls] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [created, setCreated] = useState(null);
+  const [copiedKey, setCopiedKey] = useState("");
+
+  const reportPreview = serializeReportFromApp(result, originalRequestText, visibleChecklist);
+
+  const handleGenerate = async (e) => {
+    e.preventDefault();
+    if (submitting) return;
+
+    const cleanTitle = title.trim();
+    if (!cleanTitle) {
+      setError("Please enter a project title.");
+      return;
+    }
+
+    let editDeadline = null;
+    if (deadlineLocal.trim()) {
+      editDeadline = toIsoWithOffset(deadlineLocal);
+      if (!editDeadline || !isFutureIso(editDeadline)) {
+        setError("Editing deadline must be a valid future date and time.");
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    setError("");
+
+    try {
+      const data = await createProject({
+        content: {
+          title: cleanTitle,
+          report: reportPreview,
+          answers: {},
+          polls: includeStarterPolls ? createStarterPolls() : [],
+          references: [],
+        },
+        editDeadline,
+      });
+
+      const links = buildPortalLinks(
+        data.project.id,
+        data.owner_token,
+        data.client_token
+      );
+      setCreated({ data, links });
+    } catch (err) {
+      setError(err.message || "Could not create the project dashboard. Please try again.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCopy = async (key, text) => {
+    const ok = await copyToClipboard(text);
+    setCopiedKey(ok ? key : `${key}-fail`);
+    setTimeout(() => setCopiedKey((prev) => (prev.startsWith(key) ? "" : prev)), 2000);
+  };
+
+  return (
+    <div
+      className="portal-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="generate-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !submitting) onClose();
+      }}
+    >
+      <div className="portal-modal">
+        <div className="portal-modal-head">
+          <div>
+            <span className="portal-eyebrow">
+              <Layers3 size={13} /> CLIENT PORTAL GENERATOR
+            </span>
+            <h2 id="generate-modal-title">
+              {created ? "Your dashboard is ready" : "Generate collaborative dashboard"}
+            </h2>
+          </div>
+          <button
+            type="button"
+            className="portal-icon-close"
+            onClick={onClose}
+            aria-label="Close modal"
+            disabled={submitting}
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {!created ? (
+          <form className="portal-modal-body" onSubmit={handleGenerate}>
+            <p className="portal-modal-sub">
+              Saves your <strong>latest edited report</strong> (requirements, brief, deliverables,
+              and questions) as a live shared workspace with separate developer and client links.
+            </p>
+
+            <div className="portal-snapshot-strip">
+              <span>{reportPreview.requirements.length} requirements</span>
+              <span>{reportPreview.draft_brief.length} brief fields</span>
+              <span>{reportPreview.checklist.length} deliverables</span>
+              <span>{reportPreview.questions.length} questions</span>
+            </div>
+
+            <label className="portal-field">
+              <span>PROJECT TITLE</span>
+              <input
+                type="text"
+                maxLength={120}
+                value={title}
+                onChange={(e) => {
+                  setTitle(e.target.value);
+                  if (error) setError("");
+                }}
+                placeholder="e.g. Salon booking website"
+                disabled={submitting}
+                autoFocus
+              />
+            </label>
+
+            <label className="portal-field">
+              <span>
+                <Calendar size={12} /> OPTIONAL EDITING DEADLINE (FOR CLIENT)
+              </span>
+              <input
+                type="datetime-local"
+                value={deadlineLocal}
+                onChange={(e) => {
+                  setDeadlineLocal(e.target.value);
+                  if (error) setError("");
+                }}
+                disabled={submitting}
+              />
+              <small>Leave empty for no deadline. Saved with your local timezone offset.</small>
+            </label>
+
+            <label className="portal-checkbox-row">
+              <input
+                type="checkbox"
+                checked={includeStarterPolls}
+                onChange={(e) => setIncludeStarterPolls(e.target.checked)}
+                disabled={submitting}
+              />
+              <span>Include 2 starter design preference polls (you can edit or add more later)</span>
+            </label>
+
+            {error && (
+              <div className="portal-alert error" role="alert">
+                <AlertCircle size={15} />
+                <span>{error}</span>
+              </div>
+            )}
+
+            <div className="portal-modal-actions">
+              <button
+                type="button"
+                className="portal-btn ghost"
+                onClick={onClose}
+                disabled={submitting}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="portal-btn primary" disabled={submitting}>
+                {submitting ? "Creating dashboard..." : "Generate Dashboard"}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="portal-modal-body">
+            <div className="portal-alert ok">
+              <ShieldCheck size={16} />
+              <span>
+                Dashboard created (Revision {created.data.project.revision}). Copy both links now
+                — the backend stores only hashed tokens and cannot recover lost links.
+              </span>
+            </div>
+
+            <div className="portal-link-card dev">
+              <div className="portal-link-card-head">
+                <strong>
+                  <KeyRound size={14} /> Developer Link
+                </strong>
+                <span className="portal-role-pill developer">PRIVATE · DO NOT SHARE</span>
+              </div>
+              <input
+                type="text"
+                readOnly
+                value={created.links.ownerLink}
+                aria-label="Developer dashboard link"
+                onFocus={(e) => e.target.select()}
+              />
+              <div className="portal-link-actions">
+                <button
+                  type="button"
+                  className="portal-btn secondary"
+                  onClick={() => handleCopy("owner", created.links.ownerLink)}
+                >
+                  {copiedKey === "owner" ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedKey === "owner"
+                    ? "Copied"
+                    : copiedKey === "owner-fail"
+                      ? "Copy failed"
+                      : "Copy Developer Link"}
+                </button>
+                <button
+                  type="button"
+                  className="portal-btn primary"
+                  onClick={() => onOpenLink(created.data.project.id, created.data.owner_token, false)}
+                >
+                  <ExternalLink size={14} /> Open Developer Dashboard
+                </button>
+              </div>
+            </div>
+
+            <div className="portal-link-card client">
+              <div className="portal-link-card-head">
+                <strong>
+                  <ExternalLink size={14} /> Shareable Client Link
+                </strong>
+                <span className="portal-role-pill client">CLIENT TOKEN ONLY</span>
+              </div>
+              <input
+                type="text"
+                readOnly
+                value={created.links.clientLink}
+                aria-label="Shareable client dashboard link"
+                onFocus={(e) => e.target.select()}
+              />
+              <div className="portal-link-actions">
+                <button
+                  type="button"
+                  className="portal-btn secondary"
+                  onClick={() => handleCopy("client", created.links.clientLink)}
+                >
+                  {copiedKey === "client" ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedKey === "client"
+                    ? "Copied"
+                    : copiedKey === "client-fail"
+                      ? "Copy failed"
+                      : "Copy Client Link"}
+                </button>
+                <button
+                  type="button"
+                  className="portal-btn ghost"
+                  onClick={() => onOpenLink(created.data.project.id, created.data.client_token, true)}
+                >
+                  <ExternalLink size={14} /> Preview Client View
+                </button>
+              </div>
+            </div>
+
+            <div className="portal-modal-actions">
+              <button type="button" className="portal-btn ghost" onClick={onClose}>
+                Stay on Report
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
