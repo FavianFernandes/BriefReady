@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight, ArrowUpRight, Check, CheckCircle2, CircleHelp,
   ClipboardList, FileText, Layers3, Menu, ShieldCheck,
@@ -6,16 +6,47 @@ import {
   Zap, Pencil, Trash2, Plus
 } from "lucide-react";
 import SolarinSphere from "./components/SolarinSphere";
+import meetingIllustration from "./assets/client-dev-meeting.png";
 import "./App.css";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+function buildChainLinks(p0, p2, count = 20) {
+  const dx = p2[0] - p0[0];
+  const dy = p2[1] - p0[1];
+  const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+  const links = [];
+  for (let i = 1; i < count; i++) {
+    const t = i / count;
+    links.push({
+      x: p0[0] + dx * t,
+      y: p0[1] + dy * t,
+      angle,
+      flat: i % 2 === 1,
+    });
+  }
+  return links;
+}
+
+const LEFT_CHAIN = buildChainLinks([512, 54], [336, 314], 20);
+const RIGHT_CHAIN = buildChainLinks([512, 54], [830, 358], 28);
+
+const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 
 const exampleRequest =
   "Build a modern restaurant website with online ordering. We will provide the menu. Need it ASAP.";
 
-function Brand() {
+function Brand({ onClick }) {
   return (
-    <a className="brand" href="#home" aria-label="BriefReady home">
+    <a
+      className="brand"
+      href="#home"
+      aria-label="BriefReady home"
+      onClick={(e) => {
+        if (onClick) {
+          e.preventDefault();
+          onClick();
+        }
+      }}
+    >
       <span className="brand-mark"><Layers3 size={18} strokeWidth={2.2}/></span>
       <span className="brand-word"><strong>BRIEF</strong><span>READY</span></span>
     </a>
@@ -24,11 +55,183 @@ function Brand() {
 
 function App() {
   const inputRef = useRef(null);
+  const pendulumRef = useRef(null);
   const [request, setRequest] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [activePage, setActivePage] = useState(() => {
+    const h = window.location.hash.replace(/^#/, "");
+    return ["workspace", "analysis-result", "review", "workflow", "roadmap"].includes(h)
+      ? "workspace"
+      : "home";
+  });
+  const pendingScrollRef = useRef(
+    (() => {
+      const h = window.location.hash.replace(/^#/, "");
+      return ["review", "workflow", "roadmap", "analysis-result"].includes(h) ? h : null;
+    })()
+  );
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const h = window.location.hash.replace(/^#/, "");
+      if (["workspace", "analysis-result", "review", "workflow", "roadmap"].includes(h)) {
+        pendingScrollRef.current = h;
+        setActivePage("workspace");
+      } else {
+        setActivePage("home");
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  useEffect(() => {
+    if (activePage !== "home") return;
+    const el = pendulumRef.current;
+    if (!el) return;
+
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      el.style.transform = "rotate(0deg)";
+      return;
+    }
+
+    const DEG_TO_RAD      = Math.PI / 180;
+    const RAD_TO_DEG      = 180 / Math.PI;
+    const MAX_DEG         = 18;    // max left/right angle while following mouse
+    const DEG_PER_SCREEN  = 42;    // mouse move sensitivity
+    const FOLLOW_RATE     = 14;    // smooth follow with zero wrong-way kick
+    const IDLE_DELAY_MS   = 140;   // quick release to gravity once mouse stops
+    const G_OVER_L        = 26;    // gravity pull (higher = heavier, faster drop)
+    const GRAVITY_DAMPING = 2.65;  // settles cleanly after 1-2 natural swings
+
+    let raf = 0;
+    let lastTime = performance.now();
+    let lastMoveTime = -Infinity;
+    let lastClientX = null;
+    let mode = "gravity";
+
+    // Gentle gravity drop on page load
+    let angle = 10 * DEG_TO_RAD;
+    let velocity = 0;
+    let drive = 0;
+    let lastWritten = NaN;
+
+    const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+
+    const onPointerMove = (e) => {
+      if (lastClientX === null) {
+        lastClientX = e.clientX;
+        return;
+      }
+
+      const dx = e.clientX - lastClientX;
+      lastClientX = e.clientX;
+
+      if (Math.abs(dx) < 0.05) return;
+
+      // Pick up seamlessly from the current angle when moving again
+      if (mode !== "follow") {
+        drive = angle;
+        velocity = 0;
+        mode = "follow";
+      }
+
+      // Positive rotation swings bottom LEFT -> mouse left (dx < 0) increases drive
+      const deltaRad = -(dx / Math.max(window.innerWidth, 1)) * DEG_PER_SCREEN * DEG_TO_RAD;
+      drive = clamp(drive + deltaRad, -MAX_DEG * DEG_TO_RAD, MAX_DEG * DEG_TO_RAD);
+      lastMoveTime = performance.now();
+    };
+
+    const onPointerLeave = () => {
+      lastClientX = null;
+      if (mode === "follow") {
+        mode = "gravity";
+        velocity = 0;
+      }
+      lastMoveTime = -Infinity;
+    };
+
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    document.documentElement.addEventListener("pointerleave", onPointerLeave);
+
+    const tick = (now) => {
+      const elapsed = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+
+      if (mode === "follow" && now - lastMoveTime >= IDLE_DELAY_MS) {
+        mode = "gravity";
+        velocity = 0;
+      }
+
+      if (mode === "follow") {
+        const alpha = 1 - Math.exp(-FOLLOW_RATE * elapsed);
+        angle += (drive - angle) * alpha;
+      } else {
+        // Real pendulum gravity torque pulling down toward the bottom of the screen (0deg)
+        let remaining = elapsed;
+        const maxStep = 0.005;
+        while (remaining > 0) {
+          const dt = Math.min(maxStep, remaining);
+          remaining -= dt;
+          const accel = -G_OVER_L * Math.sin(angle) - GRAVITY_DAMPING * velocity;
+          velocity += accel * dt;
+          angle += velocity * dt;
+        }
+
+        if (Math.abs(angle) < 0.0007 && Math.abs(velocity) < 0.002) {
+          angle = 0;
+          velocity = 0;
+        }
+      }
+
+      const angleDeg = angle * RAD_TO_DEG;
+      if (Math.abs(angleDeg - lastWritten) > 0.001 || Number.isNaN(lastWritten)) {
+        lastWritten = angleDeg;
+        el.style.transform = `rotate(${angleDeg.toFixed(3)}deg)`;
+      }
+
+      raf = requestAnimationFrame(tick);
+    };
+
+    raf = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("pointermove", onPointerMove);
+      document.documentElement.removeEventListener("pointerleave", onPointerLeave);
+    };
+  }, [activePage]);
+
+  useEffect(() => {
+    if (activePage === "home") {
+      document.documentElement.classList.add("is-home-locked");
+      document.body.classList.add("is-home-locked");
+      window.scrollTo({ top: 0, behavior: "auto" });
+    } else {
+      document.documentElement.classList.remove("is-home-locked");
+      document.body.classList.remove("is-home-locked");
+      const target = pendingScrollRef.current;
+      pendingScrollRef.current = null;
+      if (target === "focus-input") {
+        window.scrollTo({ top: 0, behavior: "auto" });
+        setTimeout(() => inputRef.current?.focus(), 120);
+      } else if (target && target !== "workspace") {
+        setTimeout(() => {
+          document.getElementById(target)?.scrollIntoView({ behavior: "smooth" });
+        }, 60);
+      } else {
+        window.scrollTo({ top: 0, behavior: "auto" });
+      }
+    }
+    return () => {
+      document.documentElement.classList.remove("is-home-locked");
+      document.body.classList.remove("is-home-locked");
+    };
+  }, [activePage]);
   const [isAddingQuestion, setIsAddingQuestion] = useState(false);
   const [newQuestionDraft, setNewQuestionDraft] = useState({
     question: "",
@@ -60,15 +263,44 @@ function App() {
     reason: "",
   });
 
+  const goHome = () => {
+    setMenuOpen(false);
+    if (window.location.hash !== "#home") {
+      window.history.pushState(null, "", "#home");
+    }
+    setActivePage("home");
+    window.scrollTo({ top: 0, behavior: "auto" });
+  };
+
   const openWorkspace = () => {
     setMenuOpen(false);
-    document.getElementById("workspace")?.scrollIntoView({ behavior: "smooth" });
-    setTimeout(() => inputRef.current?.focus(), 550);
+    if (window.location.hash !== "#workspace") {
+      window.history.pushState(null, "", "#workspace");
+    }
+    if (activePage !== "workspace") {
+      pendingScrollRef.current = "focus-input";
+      setActivePage("workspace");
+    } else {
+      document.getElementById("workspace")?.scrollIntoView({ behavior: "smooth" });
+      setTimeout(() => inputRef.current?.focus(), 350);
+    }
   };
 
   const scrollTo = (id) => {
     setMenuOpen(false);
-    document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
+    if (id === "home") {
+      goHome();
+      return;
+    }
+    if (window.location.hash !== `#${id}`) {
+      window.history.pushState(null, "", `#${id}`);
+    }
+    if (activePage !== "workspace") {
+      pendingScrollRef.current = id;
+      setActivePage("workspace");
+    } else {
+      document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
+    }
   };
 
   const toggleFullscreen = () => {
@@ -828,15 +1060,15 @@ function App() {
     result?.original_request || submittedRequest || "Original request unavailable.";
 
   return (
-    <main>
+    <main className={activePage === "home" ? "is-home" : "is-workspace"}>
       {/* Floating minimal top bar matching reference */}
-      <header className="site-header" id="home">
+      <header className={`site-header ${activePage === "workspace" ? "is-workspace" : ""}`} id="home">
         <div className="nav-inner">
-          <Brand/>
+          <Brand onClick={goHome}/>
           <div className="nav-actions">
-            <button className="nav-cta" onClick={openWorkspace}>
-              ANALYSE NOW
-            </button>
+            {activePage === "workspace" && (<button type="button" className="nav-cta" onClick={goHome}>
+                &larr; HOME
+              </button>)}
             <button
               className="menu-toggle"
               onClick={() => setMenuOpen(!menuOpen)}
@@ -848,6 +1080,7 @@ function App() {
         </div>
         {menuOpen && (
           <nav className="drawer-menu">
+            <button onClick={goHome}>00 · Home</button>
             <button onClick={() => scrollTo("workspace")}>01 · Request Workspace</button>
             <button onClick={() => scrollTo("review")}>02 · Problem &amp; Review</button>
             <button onClick={() => scrollTo("workflow")}>03 · Workflow</button>
@@ -857,6 +1090,8 @@ function App() {
         )}
       </header>
 
+      {activePage === "home" && (
+      <>
       {/* ============ FULL-VIEWPORT SOLARIN SPHERE HERO ============ */}
       <section className="hero-section">
         <div className="hero-void-bg" aria-hidden="true"/>
@@ -870,12 +1105,12 @@ function App() {
           <span className="hud-corner br"/>
         </div>
 
-        {/* Centerpiece real-time 3D Geodesic Sphere + Caustic Ring + Laser Flares */}
+        {/* Centerpiece ambient teal light + caustic ring (sphere removed) */}
         <div className="hero-sphere-stage">
           <SolarinSphere/>
         </div>
 
-        {/* Foreground minimal typography matching SOLARIN composition */}
+        {/* Foreground 3-column Hero: Left copy | Center illustration + chain + upper button | Right preview */}
         <div className="hero-overlay">
           <div className="hero-left">
             <div className="hero-kicker">
@@ -906,7 +1141,116 @@ function App() {
 
             <div className="hero-meta-line">
               <span className="hero-meta-dot"/>
-              Team Face_Galaxy <span>/</span> CodeUnited India 2026 <span>/</span> Round 2 MVP
+              Team Face_Galaxy
+            </div>
+          </div>
+
+          <div className="hero-centerpiece">
+            <div className="hero-hinge-mount" aria-hidden="true">
+              <span className="hinge-pin"/>
+            </div>
+
+            <div className="hero-pendulum" ref={pendulumRef}>
+              <div className="hero-pendulum-sway">
+                <div className="hero-illustration-wrap">
+                  <div className="hero-illustration-backlight" aria-hidden="true"/>
+                  <img
+                    src={meetingIllustration}
+                    alt="Developer and client discussing project requirements"
+                    className="hero-illustration-img"
+                  />
+                  <svg
+                    className="hero-chain-svg"
+                    viewBox="0 0 1024 912"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <defs>
+                      <linearGradient id="chainMetal" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stopColor="#FFCB9A"/>
+                        <stop offset="48%" stopColor="#D1E8E2"/>
+                        <stop offset="100%" stopColor="#49c5c2"/>
+                      </linearGradient>
+                      <filter id="chainGlow" x="-30%" y="-30%" width="160%" height="160%">
+                        <feDropShadow dx="0" dy="0" stdDeviation="4" floodColor="#49e0c6" floodOpacity="0.65"/>
+                      </filter>
+                    </defs>
+
+                    <path
+                      d="M 336 314 L 512 54 L 830 358"
+                      stroke="url(#chainMetal)"
+                      strokeWidth="2.5"
+                      strokeOpacity="0.45"
+                      filter="url(#chainGlow)"
+                    />
+
+                    {[...LEFT_CHAIN, ...RIGHT_CHAIN].map((link, idx) => (
+                      <g
+                        key={idx}
+                        transform={`translate(${link.x.toFixed(1)}, ${link.y.toFixed(1)}) rotate(${link.angle.toFixed(1)})`}
+                      >
+                        {link.flat ? (
+                          <rect
+                            x="-10"
+                            y="-5"
+                            width="20"
+                            height="10"
+                            rx="5"
+                            stroke="url(#chainMetal)"
+                            strokeWidth="3"
+                            fill="rgba(2, 16, 17, 0.6)"
+                          />
+                        ) : (
+                          <rect
+                            x="-7"
+                            y="-2"
+                            width="14"
+                            height="4"
+                            rx="2"
+                            fill="#FFCB9A"
+                            opacity="0.94"
+                          />
+                        )}
+                      </g>
+                    ))}
+
+                    {/* Top hinge shackle ring */}
+                    <circle
+                      cx="512"
+                      cy="54"
+                      r="11"
+                      fill="#04181a"
+                      stroke="#FFCB9A"
+                      strokeWidth="3"
+                      filter="url(#chainGlow)"
+                    />
+                    <circle cx="512" cy="54" r="4" fill="#D1E8E2"/>
+
+                    {/* Anchor pins fitted into both heads */}
+                    <circle
+                      cx="336"
+                      cy="314"
+                      r="7.5"
+                      fill="#04181a"
+                      stroke="#49e0c6"
+                      strokeWidth="2.5"
+                      filter="url(#chainGlow)"
+                    />
+                    <circle cx="336" cy="314" r="3" fill="#FFCB9A"/>
+
+                    <circle
+                      cx="830"
+                      cy="358"
+                      r="7.5"
+                      fill="#04181a"
+                      stroke="#49e0c6"
+                      strokeWidth="2.5"
+                      filter="url(#chainGlow)"
+                    />
+                    <circle cx="830" cy="358" r="3" fill="#FFCB9A"/>
+                  </svg>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -977,7 +1321,7 @@ function App() {
                   </div>
                 </div>
 
-                <div className="preview-footer-strip"><span>Team Face_Galaxy &middot; Round 2 MVP</span></div>
+                <div className="preview-footer-strip"><span>Team Face_Galaxy</span></div>
               </div>
 
               <div className="floating-clarity-card">
@@ -1015,7 +1359,11 @@ function App() {
           <span className="hero-marker-rule"/>
         </div>
       </section>
+      </>
+      )}
 
+      {activePage === "workspace" && (
+      <div className="workspace-page">
       {/* ============ WORKSPACE / INTAKE ============ */}
       <section className="workspace-section" id="workspace">
         <div className="workspace-inner">
@@ -1904,7 +2252,6 @@ function App() {
             <div className="section-kicker">04 · BUILT WITH PURPOSE</div>
             <h2>Clarity before commitment.</h2>
             <p>BriefReady focuses on the most important step before development: making sure everyone understands what needs to be built.</p>
-            <button className="primary-button" onClick={openWorkspace}>Try the workspace <ArrowRight size={16}/></button>
           </div>
           <div className="roadmap-list">
             <div className="roadmap-item active"><span>01</span><div><strong>Request intake</strong><small>Capture the original client message</small></div><span className="roadmap-state">MVP</span></div>
@@ -1917,16 +2264,16 @@ function App() {
 
       <footer className="site-footer">
         <div className="footer-top">
-          <Brand/>
+          <Brand onClick={goHome}/>
           <span>Better project beginnings start with better briefs.</span>
-          <button onClick={openWorkspace}>Open workspace <ArrowUpRight size={14}/></button>
         </div>
         <div className="footer-bottom">
           <span>© 2026 BriefReady · Team Face_Galaxy</span>
-          <span>CodeUnited India · Round 2 MVP</span>
-          <a href="#home">BACK TO TOP ↑</a>
+          <button type="button" className="footer-top-link" onClick={() => scrollTo("workspace")}>BACK TO TOP ↑</button>
         </div>
       </footer>
+      </div>
+      )}
     </main>
   );
 }
