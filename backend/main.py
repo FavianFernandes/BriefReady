@@ -1,9 +1,12 @@
+import os
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from schemas import AnalyzeResponse
 from analyzer import analyze_project, AnalysisError
 from groq import RateLimitError, APIError
+from portal import router as portal_router
 
 
 app = FastAPI(
@@ -13,17 +16,36 @@ app = FastAPI(
 )
 
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
+local_origins = [
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "http://localhost:5173",
         "http://127.0.0.1:5173"
-    ],
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"]
+]
+
+frontend_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("FRONTEND_ORIGINS", "").split(",")
+    if origin.strip()
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=local_origins + frontend_origins,
+    allow_methods=["GET", "POST", "PUT"],
+    allow_headers=["Content-Type", "Authorization"]
 )
+
+app.include_router(portal_router)
+
+
+@app.middleware("http")
+async def protect_project_responses(request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/projects"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 class AnalyzeRequest(BaseModel):

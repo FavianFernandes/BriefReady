@@ -1,0 +1,68 @@
+"""PostgreSQL connection and schema setup for BriefReady's client portal."""
+import os
+from pathlib import Path
+
+import psycopg
+from dotenv import load_dotenv
+from psycopg.rows import dict_row
+
+load_dotenv(Path(__file__).with_name(".env"))
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS briefready_projects (
+    id UUID PRIMARY KEY,
+    owner_token_hash TEXT NOT NULL,
+    client_token_hash TEXT NOT NULL,
+    content JSONB NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+    developer_approved_revision INTEGER,
+    client_approved_revision INTEGER,
+    locked BOOLEAN NOT NULL DEFAULT FALSE,
+    edit_deadline TIMESTAMPTZ,
+    access_requested BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS briefready_activity (
+    id BIGSERIAL PRIMARY KEY,
+    project_id UUID NOT NULL REFERENCES briefready_projects(id) ON DELETE CASCADE,
+    actor TEXT NOT NULL CHECK (actor IN ('developer', 'client')),
+    action TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    changes JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS briefready_activity_project_id_idx
+ON briefready_activity(project_id, id);
+"""
+
+
+def connect_db():
+    """Return a new connection with encrypted transport and dict-like rows."""
+    url = os.getenv("DATABASE_URL")
+    if not url:
+        raise RuntimeError("DATABASE_URL is not configured.")
+    # The hosted database requires TLS. The override is useful ONLY for
+    # isolated local test databases that do not support TLS.
+    sslmode = os.getenv("DATABASE_SSLMODE", "require")
+    return psycopg.connect(
+        url, sslmode=sslmode, connect_timeout=10, row_factory=dict_row
+    )
+
+
+def initialize_database():
+    """Create the schema without deleting or replacing existing projects."""
+    with connect_db() as conn:
+        conn.execute(SCHEMA)
+
+
+if __name__ == "__main__":
+    try:
+        initialize_database()
+        print("BriefReady project and activity tables are ready.")
+    except (psycopg.Error, RuntimeError) as exc:
+        # Connection errors may contain infrastructure details.
+        print(f"Database initialization failed ({type(exc).__name__}).")
+        raise SystemExit(1)
