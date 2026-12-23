@@ -7,6 +7,7 @@ from schemas import AnalyzeResponse
 from analyzer import analyze_project, AnalysisError
 from groq import RateLimitError, APIError
 from portal import router as portal_router
+from interactive import router as interactive_router
 from intake import router as intake_router
 
 
@@ -39,6 +40,7 @@ app.add_middleware(
 
 app.include_router(portal_router)
 app.include_router(intake_router)
+app.include_router(interactive_router)
 
 
 @app.middleware("http")

@@ -15,6 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from interactive import Control, validate_controls
 from database import connect_db
 from schemas import AnalyzeResponse
 
@@ -77,6 +78,7 @@ def unique_ids(items, group):
 class ProjectContent(StrictModel):
     title: str = Field(min_length=1, max_length=120)
     report: AnalyzeResponse
+    controls: dict[str, Control] = Field(default_factory=dict, max_length=200)
     answers: dict[str, str] = Field(default_factory=dict, max_length=200)
     polls: list[Poll] = Field(default_factory=list, max_length=30)
     references: list[Reference] = Field(default_factory=list, max_length=50)
@@ -109,6 +111,7 @@ class ProjectContent(StrictModel):
         if any(key not in question_ids or len(value) > 4000
                for key, value in self.answers.items()):
             raise ValueError("Answers must use existing question IDs, at most 4000 characters each.")
+        validate_controls(self, question_ids)
         if len(self.model_dump_json().encode("utf-8")) > 180000:
             raise ValueError("Project content exceeds 180 KB.")
         return self
@@ -296,6 +299,9 @@ def changed_sections(old, new):
                 changes.append(f"{label} {item_id} {operation}")
     if old["report"]["draft_brief"] != new["report"]["draft_brief"]:
         changes.append("Draft brief updated")
+    for key in sorted(old.get("controls", {}).keys() | new.get("controls", {}).keys()):
+        if old.get("controls", {}).get(key) != new.get("controls", {}).get(key):
+            changes.append(f"Input for {key} updated")
     for question_id in sorted(old["answers"].keys() | new["answers"].keys()):
         if old["answers"].get(question_id) != new["answers"].get(question_id):
             changes.append(f"Answer to {question_id} updated")
@@ -352,7 +358,26 @@ def update_project(project_id: UUID, data: ProjectUpdate, token: str = Depends(r
         require_edit(row, role)
         if content["report"]["original_request"] != row["content"]["report"]["original_request"]:
             raise HTTPException(422, "The original project request cannot be replaced.")
-        if content == row["content"]:
+        old = row["content"]
+        controls = old.get("controls", {})
+        if controls and "controls" not in data.content.model_fields_set:
+            raise HTTPException(409, "Please update your app and reload before saving interactive questions.")
+        if role == "client":
+            original = {q["id"]: q for q in old["report"]["questions"]}
+            current = {q["id"]: q for q in content["report"]["questions"]}
+            for key in original:
+                if controls.get(key) != content["controls"].get(key) or (
+                    key in controls and current.get(key) != original[key]
+                ):
+                    raise HTTPException(403, "Only the developer can change existing interactive questions.")
+            bound = {option for c in controls.values() for option in c.get("options", [])}
+            prior_refs = {r["id"]: r for r in old["references"]}
+            next_refs = {r["id"]: r for r in content["references"]}
+            if any(prior_refs.get(k) != next_refs.get(k) for k in bound if k in prior_refs):
+                raise HTTPException(403, "Add a new reference instead of replacing an existing poll option.")
+            if any(c["required"] for k,c in content["controls"].items() if k not in original):
+                raise HTTPException(403, "Only the developer can require answers.")
+        if content == {"controls": {}, **old}:
             return project_view(row, role)
         changes = changed_sections(row["content"], content)
         updated = conn.execute(
@@ -401,6 +426,10 @@ def approve_project(project_id: UUID, data: RevisionRequest, token: str = Depend
         if row["locked"] or (role == "developer" and developer == rev) or (role == "client" and client == rev):
             return project_view(row, role)
         require_edit(row, role)
+        missing = [k for k,c in row["content"].get("controls", {}).items()
+                   if c.get("required") and not row["content"]["answers"].get(k)]
+        if missing:
+            raise HTTPException(422, {"message":"Complete required answers before approval.", "questions":missing})
         if role == "developer":
             developer = rev
         else:
