@@ -1439,3 +1439,123 @@
     padding: 0 !important;
   }
 }
+/* ============================================================================
+   ScopeStudio — Futuristic HUD Additions (Evidence Drawer, Filters, Matrix)
+   ============================================================================ */
+
+/* Clickable legend filter buttons */
+.ss-legend-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.22rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ss-ink-muted);
+  font-family: var(--ss-font-mono);
+  font-size: 0.68rem;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.ss-legend-btn:hover {
+  background: rgba(62, 240, 198, 0.08);
+  border-color: rgba(62, 240, 198, 0.28);
+  color: var(--ss-ink);
+}
+
+/* Matrix toolbar (search + expand/collapse all) */
+.ss-matrix-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.ss-matrix-toolbar .ss-search-wrap {
+  flex: 1 1 220px;
+}
+
+/* Inline action link inside evidence box */
+.ss-link-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--ss-mint);
+  font-family: var(--ss-font-mono);
+  font-size: 0.64rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: opacity 0.16s ease, text-shadow 0.16s ease;
+}
+
+.ss-link-btn:hover {
+  opacity: 0.85;
+  text-shadow: 0 0 10px rgba(62, 240, 198, 0.55);
+}
+
+/* Slide-over Source Evidence Drawer */
+.ss-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(2, 16, 17, 0.74);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.ss-evidence-drawer {
+  width: min(520px, 100vw);
+  height: 100%;
+  border-radius: 0;
+  border-top: none;
+  border-right: none;
+  border-bottom: none;
+  border-left: 1px solid rgba(62, 240, 198, 0.32);
+  background: linear-gradient(180deg, rgba(6, 28, 30, 0.96), rgba(2, 16, 17, 0.98));
+  box-shadow: -24px 0 70px rgba(0, 0, 0, 0.68), inset 1px 0 0 rgba(62, 240, 198, 0.14);
+  padding: 1.25rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+.ss-evidence-source-box {
+  padding: 0.85rem;
+  border-radius: 9px;
+  background: var(--ss-surface-deep);
+  border: 1px solid rgba(209, 232, 226, 0.14);
+  font-family: var(--ss-font-mono);
+  font-size: 0.74rem;
+  color: #b7cfc9;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+.ss-evidence-mark {
+  background: rgba(255, 203, 154, 0.28);
+  color: #fff6ec;
+  border-bottom: 1px solid var(--ss-peach);
+  padding: 0.06rem 0.24rem;
+  border-radius: 3px;
+  box-shadow: 0 0 12px rgba(255, 203, 154, 0.25);
+}
+
+/* Futuristic active card & focus polish */
+.ss-pill[aria-pressed='true'] {
+  box-shadow: 0 0 16px rgba(238, 247, 245, 0.22);
+}
+
+.ss-matrix-row:has(.ss-matrix-trigger[aria-expanded='true']) {
+  background: rgba(62, 240, 198, 0.03);
+  border-radius: 8px;
+}
+
+.ss-glass {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}

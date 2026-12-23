@@ -295,13 +295,14 @@ export function normalizeIncomingReport(rawReport) {
   const questions = rawQuestions.map((q, idx) => {
     if (typeof q === 'string') {
       const id = createId(`q${idx}`);
-      return { id, text: q, priority: 'medium', answer: String(rawAnswers[id] ?? '') };
+      return { id, text: q, priority: 'medium', reqId: '', answer: String(rawAnswers[id] ?? '') };
     }
     const id = String(q?.id || createId(`q${idx}`)).slice(0, 88);
     return {
       id,
       text: String(q?.text || q?.question || ''),
       priority: normalizePriority(q?.priority),
+      reqId: String(q?.reqId ?? q?.requirement_id ?? ''),
       answer: String(rawAnswers[id] ?? q?.answer ?? ''),
     };
   });
@@ -420,6 +421,7 @@ export function buildReportPayload(state, baseReport) {
       id: q.id,
       text: q.text,
       priority: normalizePriority(q.priority),
+      requirement_id: q.reqId || q.requirement_id || '',
     })),
     answers,
     polls: state.polls.slice(0, LIMITS.POLLS_MAX).map((p) => ({

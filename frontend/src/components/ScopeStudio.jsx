@@ -14,6 +14,7 @@ import {
   Copy,
   Edit3,
   ExternalLink,
+  Eye,
   FileText,
   Globe,
   List,
@@ -91,6 +92,51 @@ const FONT_OPTIONS = [
   'Georgia',
 ];
 
+function buildEvidenceQuotes(req) {
+  if (!req) return [];
+  const quotes = [];
+  if (Array.isArray(req.evidenceList)) {
+    req.evidenceList.forEach((item, idx) => {
+      if (typeof item === 'string' && item.trim()) {
+        quotes.push({ id: `ev-${idx}`, label: `Excerpt ${idx + 1}`, quote: item.trim() });
+      } else if (item && (item.quote || item.text)) {
+        quotes.push({
+          id: item.id || `ev-${idx}`,
+          label: item.label || item.source || `Excerpt ${idx + 1}`,
+          quote: String(item.quote || item.text).trim(),
+        });
+      }
+    });
+  }
+  if (quotes.length === 0 && req.evidence) {
+    quotes.push({
+      id: `${req.id}-primary`,
+      label: req.isVerbatimEvidence ? 'Verbatim Match' : 'Client Quote',
+      quote: String(req.evidence).trim(),
+    });
+  }
+  return quotes;
+}
+
+function renderHighlightedSource(sourceText, quote) {
+  if (!sourceText) return 'No original client request text provided.';
+  const needle = String(quote || '').trim();
+  if (!needle) return sourceText;
+
+  const lowerSrc = sourceText.toLowerCase();
+  const lowerNeedle = needle.toLowerCase();
+  const idx = lowerSrc.indexOf(lowerNeedle);
+  if (idx === -1) return sourceText;
+
+  return (
+    <>
+      {sourceText.slice(0, idx)}
+      <mark className="ss-evidence-mark">{sourceText.slice(idx, idx + needle.length)}</mark>
+      {sourceText.slice(idx + needle.length)}
+    </>
+  );
+}
+
 export default function ScopeStudio({
   report,
   onReportChange,
@@ -102,6 +148,7 @@ export default function ScopeStudio({
   const lastEmittedRef = useRef(null);
   const baseReportRef = useRef(report);
   const dirtyRef = useRef(false);
+  const printTimerRef = useRef(null);
 
   // Navigation
   const [lens, setLens] = useState('studio');
@@ -135,7 +182,7 @@ export default function ScopeStudio({
   const [clientApproved, setClientApproved] = useState(false);
   const [clientSuggestion, setClientSuggestion] = useState('');
 
-  // Selection, filters & inline editors
+  // Selection, filters, collapsible cards, evidence drawer & inline editors
   const [editingTitle, setEditingTitle] = useState(false);
   const titleBeforeEditRef = useRef(initialData.title);
   const answerBeforeEditRef = useRef({});
@@ -145,7 +192,9 @@ export default function ScopeStudio({
   });
   const [reqFilter, setReqFilter] = useState('all');
   const [matrixSearch, setMatrixSearch] = useState('');
-  const [expandedMatrixId, setExpandedMatrixId] = useState(null);
+  const [expandedMatrixIds, setExpandedMatrixIds] = useState(() => new Set());
+  const [evidenceReqId, setEvidenceReqId] = useState(null);
+  const [evidenceQuoteIdx, setEvidenceQuoteIdx] = useState(0);
   const [editingReqInline, setEditingReqInline] = useState(false);
   const [showAddReq, setShowAddReq] = useState(false);
   const [showHiddenDel, setShowHiddenDel] = useState(false);
@@ -186,6 +235,7 @@ export default function ScopeStudio({
     return () => {
       timers.forEach((timer) => window.clearTimeout(timer));
       timers.clear();
+      if (printTimerRef.current) window.clearTimeout(printTimerRef.current);
     };
   }, []);
 
@@ -220,7 +270,8 @@ export default function ScopeStudio({
     setClientApproved(false);
     const conflict = fresh.requirements.find((r) => r.contradictionWith);
     setSelectedReqId(conflict?.id || fresh.requirements[0]?.id || null);
-    setExpandedMatrixId(null);
+    setExpandedMatrixIds(new Set());
+    setEvidenceReqId(null);
     setShowAddReq(false);
     setEditingReqInline(false);
     setEditingQId(null);
@@ -293,6 +344,13 @@ export default function ScopeStudio({
     [requirements, selectedReqId]
   );
 
+  const evidenceReq = useMemo(
+    () => requirements.find((r) => r.id === evidenceReqId) || null,
+    [requirements, evidenceReqId]
+  );
+
+  const evidenceQuotes = useMemo(() => buildEvidenceQuotes(evidenceReq), [evidenceReq]);
+
   const filteredReqs = useMemo(() => {
     const q = matrixSearch.trim().toLowerCase();
     return requirements.filter((r) => {
@@ -304,7 +362,8 @@ export default function ScopeStudio({
         return (
           (r.title || '').toLowerCase().includes(q) ||
           (r.category || '').toLowerCase().includes(q) ||
-          (r.detail || '').toLowerCase().includes(q)
+          (r.detail || '').toLowerCase().includes(q) ||
+          (r.evidence || '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -365,6 +424,38 @@ export default function ScopeStudio({
     }
   };
 
+  const triggerFinalBriefPrint = () => {
+    setLens('final');
+    if (printTimerRef.current) window.clearTimeout(printTimerRef.current);
+    printTimerRef.current = window.setTimeout(() => {
+      window.print();
+    }, 120);
+  };
+
+  const openEvidenceDrawer = (reqId) => {
+    setSelectedReqId(reqId);
+    setEvidenceReqId(reqId);
+    setEvidenceQuoteIdx(0);
+  };
+
+  const toggleMatrixCard = (id) => {
+    setSelectedReqId(id);
+    setExpandedMatrixIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const setAllMatrixCardsExpanded = (expand) => {
+    if (!expand) {
+      setExpandedMatrixIds(new Set());
+      return;
+    }
+    setExpandedMatrixIds(new Set(filteredReqs.map((r) => r.id)));
+  };
+
   const handleShareClick = () => {
     const payload = buildReportPayload(
       {
@@ -395,7 +486,6 @@ export default function ScopeStudio({
     const req = requirements.find((r) => r.id === id);
     if (!req || req.status === nextStatus) return;
     markDirty();
-    // Preserves req.evidence even when toggled to 'missing'
     setRequirements((prev) =>
       prev.map((r) =>
         r.id === id
@@ -442,6 +532,7 @@ export default function ScopeStudio({
     markDirty();
     setRequirements((prev) => [...prev, req]);
     setSelectedReqId(req.id);
+    setExpandedMatrixIds((prev) => new Set(prev).add(req.id));
     setNewReqTitle('');
     setNewReqDetail('');
     setShowAddReq(false);
@@ -457,6 +548,9 @@ export default function ScopeStudio({
     setRequirements(next);
     if (selectedReqId === id) {
       setSelectedReqId(next[0]?.id || null);
+    }
+    if (evidenceReqId === id) {
+      setEvidenceReqId(null);
     }
     logActivity('DEV', `Removed requirement: "${target.title}"`);
     pushToast('Requirement removed', 'info');
@@ -700,7 +794,6 @@ export default function ScopeStudio({
     pushToast('Reference link added', 'ok');
   };
 
-  // Orbit geometry (bounded ellipse with safe horizontal edge clearance)
   const orbitNodes = useMemo(() => {
     const cx = 310;
     const cy = 225;
@@ -838,6 +931,16 @@ export default function ScopeStudio({
 
             <button
               type="button"
+              onClick={triggerFinalBriefPrint}
+              className="ss-icon-btn"
+              title="Export / Print Final Brief PDF"
+              aria-label="Export or print Final Brief PDF"
+            >
+              <Printer size={15} />
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 setShowActivity((v) => {
                   const next = !v;
@@ -889,15 +992,36 @@ export default function ScopeStudio({
             </div>
 
             <div className="ss-legend">
-              <span className="ss-legend-item">
+              <button
+                type="button"
+                className="ss-legend-btn"
+                onClick={() => {
+                  setStudioTab('map');
+                  setReqFilter((prev) => (prev === 'confirmed' ? 'all' : 'confirmed'));
+                }}
+              >
                 <span className="ss-dot" style={{ background: STATUS_META.confirmed.color }} /> {stats.confirmed} Confirmed
-              </span>
-              <span className="ss-legend-item">
+              </button>
+              <button
+                type="button"
+                className="ss-legend-btn"
+                onClick={() => {
+                  setStudioTab('map');
+                  setReqFilter((prev) => (prev === 'unclear' ? 'all' : 'unclear'));
+                }}
+              >
                 <span className="ss-dot" style={{ background: STATUS_META.unclear.color }} /> {stats.unclear} Unclear
-              </span>
-              <span className="ss-legend-item">
+              </button>
+              <button
+                type="button"
+                className="ss-legend-btn"
+                onClick={() => {
+                  setStudioTab('map');
+                  setReqFilter((prev) => (prev === 'missing' ? 'all' : 'missing'));
+                }}
+              >
                 <span className="ss-dot" style={{ background: STATUS_META.missing.color }} /> {stats.missing} Missing
-              </span>
+              </button>
             </div>
           </div>
 
@@ -906,7 +1030,7 @@ export default function ScopeStudio({
             <div className="ss-map-grid">
               <div className="ss-col-stack">
                 <div className="ss-glass ss-filter-bar">
-                  <div className="ss-filter-pills">
+                  <div className="ss-filter-pills" role="group" aria-label="Filter requirements by status">
                     {[
                       { id: 'all', label: `All (${stats.count})` },
                       { id: 'confirmed', label: `Confirmed (${stats.confirmed})` },
@@ -919,6 +1043,7 @@ export default function ScopeStudio({
                       <button
                         key={f.id}
                         type="button"
+                        aria-pressed={reqFilter === f.id}
                         onClick={() => setReqFilter(f.id)}
                         className={`ss-pill ${reqFilter === f.id ? 'active' : ''}`}
                       >
@@ -1104,6 +1229,7 @@ export default function ScopeStudio({
                             key={n.id}
                             type="button"
                             onClick={() => setSelectedReqId(n.id)}
+                            onDoubleClick={() => openEvidenceDrawer(n.id)}
                             className="ss-orbit-node"
                             style={{
                               left: `${(n.x / 620) * 100}%`,
@@ -1134,21 +1260,37 @@ export default function ScopeStudio({
                       </div>
                     )}
                     <div className="ss-orbit-hint">
-                      Click any orbiting signal to inspect verbatim evidence
+                      Click any orbiting signal to inspect · Double-click for Evidence Drawer
                     </div>
                   </div>
                 ) : (
                   <div className="ss-glass ss-matrix-card">
-                    <div className="ss-search-wrap">
-                      <Search size={14} className="ss-search-icon" />
-                      <input
-                        type="text"
-                        value={matrixSearch}
-                        onChange={(e) => setMatrixSearch(e.target.value)}
-                        placeholder="Search requirements by title, category, or detail..."
-                        className="ss-input"
-                        style={{ paddingLeft: '2.1rem' }}
-                      />
+                    <div className="ss-matrix-toolbar">
+                      <div className="ss-search-wrap" style={{ flex: 1 }}>
+                        <Search size={14} className="ss-search-icon" />
+                        <input
+                          type="text"
+                          value={matrixSearch}
+                          onChange={(e) => setMatrixSearch(e.target.value)}
+                          placeholder="Search requirements by title, category, quote, or detail..."
+                          className="ss-input"
+                          style={{ paddingLeft: '2.1rem' }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        className="ss-btn ss-btn-ghost"
+                        onClick={() => setAllMatrixCardsExpanded(true)}
+                      >
+                        Expand All
+                      </button>
+                      <button
+                        type="button"
+                        className="ss-btn ss-btn-ghost"
+                        onClick={() => setAllMatrixCardsExpanded(false)}
+                      >
+                        Collapse All
+                      </button>
                     </div>
 
                     <div className="ss-matrix-list">
@@ -1159,17 +1301,14 @@ export default function ScopeStudio({
                       ) : (
                         filteredReqs.map((r) => {
                           const meta = STATUS_META[r.status];
-                          const isOpen = expandedMatrixId === r.id;
+                          const isOpen = expandedMatrixIds.has(r.id);
                           return (
                             <div key={r.id} className="ss-matrix-row">
                               <button
                                 type="button"
                                 className="ss-matrix-trigger"
                                 aria-expanded={isOpen}
-                                onClick={() => {
-                                  setExpandedMatrixId(isOpen ? null : r.id);
-                                  setSelectedReqId(r.id);
-                                }}
+                                onClick={() => toggleMatrixCard(r.id)}
                               >
                                 <div className="ss-matrix-title-group">
                                   <span className="ss-dot" style={{ background: meta.color }} />
@@ -1190,7 +1329,12 @@ export default function ScopeStudio({
 
                               {isOpen && (
                                 <div className="ss-matrix-body">
-                                  <p>{r.detail}</p>
+                                  <textarea
+                                    rows={2}
+                                    className="ss-textarea"
+                                    value={r.detail}
+                                    onChange={(e) => updateReqField(r.id, 'detail', e.target.value)}
+                                  />
                                   <div className="ss-row-wrap">
                                     {['confirmed', 'unclear', 'missing'].map((st) => (
                                       <button
@@ -1208,6 +1352,13 @@ export default function ScopeStudio({
                                         {st}
                                       </button>
                                     ))}
+                                    <button
+                                      type="button"
+                                      onClick={() => openEvidenceDrawer(r.id)}
+                                      className="ss-btn ss-btn-mint-soft"
+                                    >
+                                      <Eye size={11} /> Evidence
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() => turnIntoQuestion(r)}
@@ -1393,9 +1544,18 @@ export default function ScopeStudio({
 
                     {selectedReq.status !== 'missing' && selectedReq.evidence ? (
                       <div className="ss-evidence-box">
-                        <span className="ss-evidence-label">
-                          {selectedReq.isVerbatimEvidence ? 'Matched Verbatim Quote' : 'Client Quote (unverified substring)'}
-                        </span>
+                        <div className="ss-panel-head" style={{ marginBottom: '0.25rem' }}>
+                          <span className="ss-evidence-label">
+                            {selectedReq.isVerbatimEvidence ? 'Matched Verbatim Quote' : 'Client Quote (unverified substring)'}
+                          </span>
+                          <button
+                            type="button"
+                            className="ss-link-btn"
+                            onClick={() => openEvidenceDrawer(selectedReq.id)}
+                          >
+                            Inspect Drawer
+                          </button>
+                        </div>
                         &ldquo;{selectedReq.evidence}&rdquo;
                       </div>
                     ) : (
@@ -2391,6 +2551,88 @@ export default function ScopeStudio({
             </footer>
           </article>
         </main>
+      )}
+
+      {/* SOURCE EVIDENCE SLIDE-OVER DRAWER */}
+      {evidenceReq && (
+        <div
+          className="ss-no-print ss-drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Source evidence for ${evidenceReq.title}`}
+          onClick={() => setEvidenceReqId(null)}
+        >
+          <aside className="ss-glass ss-evidence-drawer ss-anim-fade" onClick={(e) => e.stopPropagation()}>
+            <div className="ss-panel-head" style={{ borderBottom: '1px solid rgba(255,255,255,0.1)', paddingBottom: '0.65rem' }}>
+              <div>
+                <span className="ss-kicker">Source Evidence</span>
+                <h3 style={{ margin: '0.2rem 0 0', fontFamily: 'var(--ss-font-display)', fontSize: '1rem', color: 'var(--ss-ink)' }}>
+                  {evidenceReq.title}
+                </h3>
+              </div>
+              <button type="button" className="ss-icon-btn" onClick={() => setEvidenceReqId(null)} aria-label="Close evidence drawer">
+                <X size={16} />
+              </button>
+            </div>
+
+            {evidenceQuotes.length > 0 ? (
+              <div className="ss-row-wrap">
+                {evidenceQuotes.map((item, idx) => (
+                  <button
+                    key={item.id || idx}
+                    type="button"
+                    onClick={() => setEvidenceQuoteIdx(idx)}
+                    className={`ss-pill ${evidenceQuoteIdx === idx ? 'active' : ''}`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="ss-muted-mono" style={{ margin: 0 }}>
+                No explicit quote returned for this item; showing full request context below.
+              </p>
+            )}
+
+            <div className="ss-evidence-box">
+              <span className="ss-evidence-label">Selected Excerpt</span>
+              {evidenceQuotes[evidenceQuoteIdx]?.quote || 'No quote attached.'}
+            </div>
+
+            <div className="ss-evidence-source-box ss-scroll">
+              <span className="ss-evidence-label">Original Request Context</span>
+              <p style={{ margin: '0.35rem 0 0', whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>
+                {renderHighlightedSource(originalRequest, evidenceQuotes[evidenceQuoteIdx]?.quote)}
+              </p>
+            </div>
+
+            <div className="ss-row-wrap" style={{ marginTop: 'auto' }}>
+              <button
+                type="button"
+                className="ss-btn ss-btn-mint-soft"
+                onClick={() => {
+                  setLens('studio');
+                  setStudioTab('map');
+                  setSelectedReqId(evidenceReq.id);
+                  setEvidenceReqId(null);
+                }}
+              >
+                Focus in X-Ray
+              </button>
+              <button
+                type="button"
+                className="ss-btn ss-btn-peach-soft"
+                onClick={() => {
+                  turnIntoQuestion(evidenceReq);
+                  setEvidenceReqId(null);
+                  setStudioTab('qa');
+                }}
+              >
+                <MessageSquare size={12} /> Ask Client
+              </button>
+            </div>
+          </aside>
+        </div>
       )}
 
       {/* ACTIVITY DRAWER */}
