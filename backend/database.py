@@ -36,6 +36,40 @@ CREATE TABLE IF NOT EXISTS briefready_activity (
 
 CREATE INDEX IF NOT EXISTS briefready_activity_project_id_idx
 ON briefready_activity(project_id, id);
+CREATE SCHEMA IF NOT EXISTS br_workspace;
+CREATE TABLE IF NOT EXISTS br_workspace.versions (
+ project_id UUID REFERENCES briefready_projects ON DELETE CASCADE,
+ revision INTEGER, content JSONB NOT NULL, locked BOOLEAN NOT NULL,
+ saved_at TIMESTAMPTZ NOT NULL, PRIMARY KEY(project_id,revision)
+);
+CREATE TABLE IF NOT EXISTS br_workspace.images (
+ project_id UUID REFERENCES briefready_projects ON DELETE CASCADE,
+ id UUID, data BYTEA NOT NULL, PRIMARY KEY(project_id,id)
+);
+CREATE TABLE IF NOT EXISTS br_workspace.presence (
+ project_id UUID REFERENCES briefready_projects ON DELETE CASCADE,
+ role TEXT, session_id UUID, name TEXT, field TEXT, seen TIMESTAMPTZ,
+ PRIMARY KEY(project_id,role,session_id)
+);
+CREATE TABLE IF NOT EXISTS br_workspace.receipts (
+ project_id UUID REFERENCES briefready_projects ON DELETE CASCADE,
+ role TEXT, cursor_id BIGINT NOT NULL, PRIMARY KEY(project_id,role)
+);
+CREATE OR REPLACE FUNCTION br_workspace.capture_version() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+ INSERT INTO br_workspace.versions VALUES
+ (NEW.id,NEW.revision,NEW.content,NEW.locked,NEW.updated_at)
+ ON CONFLICT(project_id,revision) DO UPDATE SET locked=EXCLUDED.locked;
+ RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER br_capture_version AFTER INSERT OR UPDATE OF revision,locked
+ON briefready_projects FOR EACH ROW EXECUTE FUNCTION br_workspace.capture_version();
+INSERT INTO br_workspace.versions
+ SELECT id,revision,content,locked,updated_at FROM briefready_projects
+ ON CONFLICT DO NOTHING;
+
 """
 
 

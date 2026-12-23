@@ -52,6 +52,8 @@ class Reference(StrictModel):
 
     @model_validator(mode="after")
     def valid_value(self):
+        if self.kind == "image" and re.fullmatch(r"asset:[0-9a-f]{32}", self.value):
+            return self
         if self.kind in ("website", "image"):
             try:
                 parsed = urlsplit(self.value)
@@ -318,6 +320,8 @@ def changed_sections(old, new):
 
 @router.post("", status_code=201, response_model=ProjectCreated)
 def create_project(data: ProjectCreate):
+    if any(r.kind == "image" and r.value.startswith("asset:") for r in data.content.references):
+        raise HTTPException(422, "Create the project before uploading private images.")
     validate_deadline(data.edit_deadline)
     project_id = uuid4()
     owner_token = secrets.token_urlsafe(32)
@@ -358,6 +362,13 @@ def update_project(project_id: UUID, data: ProjectUpdate, token: str = Depends(r
         require_edit(row, role)
         if content["report"]["original_request"] != row["content"]["report"]["original_request"]:
             raise HTTPException(422, "The original project request cannot be replaced.")
+        ids = {UUID(r.value[6:]) for r in data.content.references
+               if r.kind == "image" and r.value.startswith("asset:")}
+        if ids and conn.execute(
+            "SELECT count(*) AS n FROM br_workspace.images WHERE project_id=%s AND id=ANY(%s)",
+            (project_id, list(ids)),
+        ).fetchone()["n"] != len(ids):
+            raise HTTPException(422, "Unknown project image.")
         old = row["content"]
         controls = old.get("controls", {})
         if controls and "controls" not in data.content.model_fields_set:
