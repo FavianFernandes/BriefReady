@@ -1,9 +1,9 @@
-﻿import { useEffect, useRef, useState } from "react";
+﻿
 import {
   ArrowRight, ArrowUpRight, Check, CheckCircle2, CircleHelp,
   ClipboardList, FileText, Layers3, Menu, ShieldCheck,
   Sparkles, Target, X, AlertCircle, Maximize2, ChevronDown,
-  Zap, Pencil, Trash2, Plus
+  Zap, Pencil, Trash2, Plus, UploadCloud, AlertTriangle
 } from "lucide-react";
 import SolarinSphere from "./components/SolarinSphere";
 import meetingIllustration from "./assets/client-dev-meeting.png";
@@ -34,7 +34,10 @@ const LEFT_CHAIN = buildChainLinks([512, 54], [336, 314], 20);
 const RIGHT_CHAIN = buildChainLinks([512, 54], [830, 358], 28);
 
 const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/+$/, "");
-
+const EXTRACT_URL = "https://briefready-l2u8.onrender.com/api/extract";
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const ALLOWED_UPLOAD_EXTS = new Set(["txt", "docx", "pdf", "png", "jpg", "jpeg"]);
+const ACCEPT_ATTR = ".txt,.docx,.pdf,.png,.jpg,.jpeg";
 const exampleRequest =
   "Build a modern restaurant website with online ordering. We will provide the menu. Need it ASAP.";
 
@@ -68,6 +71,12 @@ function App() {
   const [projectRoute, setProjectRoute] = useState(() => parseProjectRoute());
   const [showGenerateModal, setShowGenerateModal] = useState(false);
   const [showStudio, setShowStudio] = useState(false);
+  const fileInputRef = useRef(null);
+  const [extracting, setExtracting] = useState(false);
+  const [extractError, setExtractError] = useState("");
+  const [extractWarnings, setExtractWarnings] = useState([]);
+  const [uploadedFileMeta, setUploadedFileMeta] = useState(null);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [activePage, setActivePage] = useState(() => {
     if (parseProjectRoute()) return "project";
     const h = window.location.hash.replace(/^#/, "");
@@ -350,6 +359,121 @@ function App() {
     } else {
       document.exitFullscreen?.().catch(() => {});
     }
+  };
+
+  const formatFileSize = (bytes = 0) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  const clearUploadedFile = () => {
+    setUploadedFileMeta(null);
+    setExtractError("");
+    setExtractWarnings([]);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const handleFileExtract = async (file) => {
+    if (!file || extracting || loading) return;
+
+    const ext = file.name.split(".").pop()?.toLowerCase() || "";
+    if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
+      setExtractError(
+        `Unsupported file type (.${ext || "unknown"}). Please upload TXT, DOCX, PDF, PNG, JPG, or JPEG.`
+      );
+      return;
+    }
+
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setExtractError(
+        `File is too large (${formatFileSize(file.size)}). Maximum allowed size is 5 MB.`
+      );
+      return;
+    }
+
+    setExtracting(true);
+    setExtractError("");
+    setExtractWarnings([]);
+    setError("");
+    setUploadedFileMeta({
+      name: file.name,
+      size: file.size,
+      format: ext.toUpperCase(),
+    });
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+
+      let response;
+      try {
+        response = await fetch(EXTRACT_URL, {
+          method: "POST",
+          body: formData,
+        });
+      } catch {
+        throw new Error(
+          "Unable to reach the file extraction service. Please check your connection and try again."
+        );
+      }
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        const detail =
+          typeof data.detail === "string"
+            ? data.detail
+            : Array.isArray(data.detail)
+              ? data.detail.map((item) => item.msg).filter(Boolean).join(" ")
+              : "";
+        throw new Error(
+          detail || `File extraction failed (HTTP ${response.status}). Please try again.`
+        );
+      }
+
+      const extractedText = typeof data.text === "string" ? data.text : "";
+      const warnings = Array.isArray(data.warnings)
+        ? data.warnings.filter(Boolean).map(String)
+        : [];
+
+      setRequest(extractedText);
+      setUploadedFileMeta({
+        name: file.name,
+        size: file.size,
+        format: String(data.format || ext).toUpperCase(),
+      });
+      setExtractWarnings(warnings);
+      setTimeout(() => inputRef.current?.focus(), 60);
+    } catch (err) {
+      setExtractError(
+        err.message || "Something went wrong while extracting text from the file."
+      );
+      setUploadedFileMeta(null);
+    } finally {
+      setExtracting(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) handleFileExtract(file);
+  };
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!extracting && !loading) setIsDragOver(true);
+  };
+
+  const handleDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
   };
 
   const analyse = async () => {
@@ -1466,6 +1590,104 @@ function App() {
                 <div><strong>Client request intake</strong><small>NEW PROJECT / REQUEST ANALYSIS</small></div>
               </div>
               <span className="secure-label"><ShieldCheck size={13}/> PRIVATE</span>
+            </div>
+            <div className="upload-block">
+              <div className="upload-label-row">
+                <span className="upload-section-label">UPLOAD CLIENT BRIEF / DOCUMENT</span>
+                <span className="upload-formats-hint">TXT · DOCX · PDF · PNG · JPG · JPEG (Max 5 MB)</span>
+              </div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept={ACCEPT_ATTR}
+                className="upload-hidden-input"
+                disabled={extracting || loading}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) handleFileExtract(file);
+                }}
+              />
+
+              <div
+                role="button"
+                tabIndex={0}
+                className={`upload-dropzone ${isDragOver ? "is-dragover" : ""} ${extracting ? "is-extracting" : ""}`}
+                onClick={() => {
+                  if (!extracting && !loading) fileInputRef.current?.click();
+                }}
+                onKeyDown={(e) => {
+                  if ((e.key === "Enter" || e.key === " ") && !extracting && !loading) {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                aria-busy={extracting}
+              >
+                {extracting ? (
+                  <>
+                    <span className="loading-spinner" />
+                    <div className="upload-copy">
+                      <strong>Extracting text from {uploadedFileMeta?.name || "file"}…</strong>
+                      <small>Please wait. You can review and edit the text before analysing.</small>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <span className="upload-icon-wrap">
+                      <UploadCloud size={18} />
+                    </span>
+                    <div className="upload-copy">
+                      <strong>Drop a file here, or click to browse</strong>
+                      <small>Extracts text into the message box below — does not auto-analyse.</small>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {uploadedFileMeta && !extracting && (
+                <div className="upload-file-chip">
+                  <div className="upload-file-info">
+                    <FileText size={14} />
+                    <strong title={uploadedFileMeta.name}>{uploadedFileMeta.name}</strong>
+                    <span className="upload-file-badge">{uploadedFileMeta.format}</span>
+                    <small>{formatFileSize(uploadedFileMeta.size)}</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="upload-remove-btn"
+                    onClick={clearUploadedFile}
+                    disabled={loading}
+                    aria-label="Remove uploaded file"
+                  >
+                    <X size={13} /> Remove
+                  </button>
+                </div>
+              )}
+
+              {extractWarnings.length > 0 && (
+                <div className="upload-warnings" role="status">
+                  <AlertTriangle size={15} />
+                  <div>
+                    <strong>Extraction warnings</strong>
+                    <ul>
+                      {extractWarnings.map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              )}
+
+              {extractError && (
+                <div className="error-message" role="alert">
+                  <AlertCircle size={15} />
+                  <span className="error-message-text">{extractError}</span>
+                </div>
+              )}
             </div>
             <label htmlFor="request-input">ORIGINAL CLIENT MESSAGE</label>
             <textarea
