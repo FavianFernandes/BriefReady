@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+﻿import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight, ArrowUpRight, Check, CheckCircle2, CircleHelp,
   ClipboardList, FileText, Layers3, Menu, ShieldCheck,
@@ -11,6 +11,7 @@ import GenerateDashboardModal from "./components/GenerateDashboardModal";
 import ProjectDashboard from "./components/ProjectDashboard";
 import { parseProjectRoute } from "./services/portalApi";
 import "./App.css";
+import ScopeStudio from './components/ScopeStudio';
 
 function buildChainLinks(p0, p2, count = 20) {
   const dx = p2[0] - p0[0];
@@ -66,6 +67,7 @@ function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [projectRoute, setProjectRoute] = useState(() => parseProjectRoute());
   const [showGenerateModal, setShowGenerateModal] = useState(false);
+  const [showStudio, setShowStudio] = useState(false);
   const [activePage, setActivePage] = useState(() => {
     if (parseProjectRoute()) return "project";
     const h = window.location.hash.replace(/^#/, "");
@@ -308,6 +310,7 @@ function App() {
   const openWorkspace = () => {
     setMenuOpen(false);
     setShowGenerateModal(false);
+    setShowStudio(false);
     if (projectRoute || window.location.pathname !== "/" || window.location.hash !== "#workspace") {
       window.history.pushState(null, "", "/#workspace");
     }
@@ -328,6 +331,7 @@ function App() {
       return;
     }
     setShowGenerateModal(false);
+    setShowStudio(false);
     if (projectRoute || window.location.pathname !== "/" || window.location.hash !== `#${id}`) {
       window.history.pushState(null, "", `/#${id}`);
     }
@@ -357,6 +361,7 @@ function App() {
     }
     setLoading(true);
     setError("");
+    setShowStudio(false);
     setResult(null);
     setIsAddingDeliverable(false);
     setNewDeliverableText("");
@@ -400,6 +405,7 @@ function App() {
       setNewReqDraft({ title: "", status: "unclear", category: "feature", reason: "" });
       setResult({
         ...data,
+        original_request: data.original_request || request.trim(),
         requirements: (data.requirements || []).map((req, idx) => {
           const userAdded = Boolean(req.isUserAdded || req.source === "user");
           return {
@@ -415,7 +421,8 @@ function App() {
       setNewQuestionDraft({ question: "", priority: "high" });
       setEditingQuestionKey(null);
       setEditQuestionDraft({ question: "", priority: "medium" });
-      setTimeout(() => document.getElementById("analysis-result")?.scrollIntoView({ behavior: "smooth", block: "start" }), 100);
+      setShowStudio(true);
+      window.scrollTo({ top: 0, behavior: "auto" });
     } catch (err) {
       setError(err.message || "Something went wrong while analysing the request. Please try again.");
     } finally {
@@ -1106,6 +1113,32 @@ function App() {
     );
   }
 
+  if (activePage === "workspace" && result && showStudio) {
+    return (
+      <>
+        <ScopeStudio
+          report={result}
+          onReportChange={setResult}
+          onOpenShareModal={(latestReport) => {
+            setResult(latestReport);
+            setShowGenerateModal(true);
+          }}
+          onBackToIntake={() => setShowStudio(false)}
+        />
+        {showGenerateModal && (
+          <GenerateDashboardModal
+            result={result}
+            originalRequestText={originalRequestText}
+            visibleChecklist={getChecklistView(result).visible}
+            projectTypeLabel={projectTypeLabel}
+            onClose={() => setShowGenerateModal(false)}
+            onOpenLink={openProjectRoute}
+          />
+        )}
+      </>
+    );
+  }
+
   return (
     <main className={activePage === "home" ? "is-home" : "is-workspace"}>
       {/* Floating minimal top bar matching reference */}
@@ -1499,12 +1532,20 @@ function App() {
       {result && (
         <section className="results-section" id="analysis-result">
           <div className="results-heading">
+            
             <div>
               <div className="section-kicker">ANALYSIS COMPLETE · REQUIREMENT REVIEW DASHBOARD</div>
               <h2>Your project, made clearer.</h2>
               {result?.project_type && (<div className="project-type-badge"><span>PROJECT TYPE:</span> <strong>{projectTypeLabel}</strong></div>)}
             </div>
             <div className="results-head-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => setShowStudio(true)}
+              >
+                <Sparkles size={15}/> Open Scope Studio
+              </button>
               <button
                 type="button"
                 className="secondary-button"
