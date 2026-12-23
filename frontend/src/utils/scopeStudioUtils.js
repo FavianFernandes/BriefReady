@@ -173,6 +173,7 @@ function normalizeBriefEntries(draftBrief) {
           label: String(item?.label || item?.title || `Section ${idx + 1}`),
           value: Array.isArray(item?.value) ? item.value.join('\n') : String(item?.value ?? ''),
           status: item?.status || null,
+          requirement_id: String(item?.requirement_id || ''),
         };
       }),
     };
@@ -313,7 +314,7 @@ export function normalizeIncomingReport(rawReport) {
     .map((p, idx) => {
       const options = normalizePollOptions(p?.options);
       if (options.length < LIMITS.POLL_OPTIONS_MIN) return null;
-      const selRaw = String(p?.selected || '');
+      const selRaw = String(p?.selected_option ?? p?.selected ?? '');
       const matchedOpt = options.find((o) => o.id === selRaw || o.label === selRaw);
       return {
         id: String(p?.id || createId(`p${idx}`)).slice(0, 88),
@@ -331,8 +332,10 @@ export function normalizeIncomingReport(rawReport) {
     .map((ref, idx) => {
       const kind = normalizeRefKind(ref?.kind);
       const value = String(ref?.value || '').trim().slice(0, LIMITS.REF_VALUE_MAX);
+      const isPrivateAsset = kind === 'image' && /^asset:[a-zA-Z0-9_-]+$/.test(value);
       if (kind === 'color' && !isValidHex(value)) return null;
-      if ((kind === 'website' || kind === 'image') && !isSafeUrl(value)) return null;
+      if (kind === 'website' && !isSafeUrl(value)) return null;
+      if (kind === 'image' && !isPrivateAsset && !isSafeUrl(value)) return null;
       if (!value) return null;
       return {
         id: String(ref?.id || createId(`ref${idx}`)).slice(0, 88),
@@ -344,6 +347,8 @@ export function normalizeIncomingReport(rawReport) {
     })
     .filter(Boolean);
 
+  const controls = src.controls && typeof src.controls === 'object' ? { ...src.controls } : {};
+
   return {
     title,
     originalRequest,
@@ -353,6 +358,7 @@ export function normalizeIncomingReport(rawReport) {
     briefBlocks,
     deliverables,
     questions,
+    controls,
     polls,
     references,
   };
@@ -375,6 +381,7 @@ export function buildReportPayload(state, baseReport) {
           label: b.label,
           value: b.value,
           ...(b.status ? { status: b.status } : {}),
+          ...(b.requirement_id ? { requirement_id: b.requirement_id } : {}),
         }));
 
   const validQuestionIds = new Set(state.questions.map((q) => q.id));
@@ -420,17 +427,24 @@ export function buildReportPayload(state, baseReport) {
     questions: state.questions.map((q) => ({
       id: q.id,
       text: q.text,
+      question: q.text,
       priority: normalizePriority(q.priority),
       requirement_id: q.reqId || q.requirement_id || '',
     })),
+    controls: state.controls || base.controls || {},
     answers,
-    polls: state.polls.slice(0, LIMITS.POLLS_MAX).map((p) => ({
-      id: p.id,
-      question: String(p.question || '').slice(0, LIMITS.POLL_QUESTION_MAX),
-      type: p.type === 'layout' ? 'layout' : 'standard',
-      selected: p.selected || '',
-      options: p.options.slice(0, LIMITS.POLL_OPTIONS_MAX),
-    })),
+    polls: state.polls.slice(0, LIMITS.POLLS_MAX).map((p) => {
+      const opts = p.options.slice(0, LIMITS.POLL_OPTIONS_MAX);
+      const chosen = opts.find((o) => o.id === p.selected || o.label === p.selected);
+      return {
+        id: p.id,
+        question: String(p.question || '').slice(0, LIMITS.POLL_QUESTION_MAX),
+        type: p.type === 'layout' ? 'layout' : 'standard',
+        selected: p.selected || '',
+        selected_option: chosen ? chosen.label : null,
+        options: opts,
+      };
+    }),
     references: state.references.slice(0, LIMITS.REFS_MAX).map((ref) => ({
       id: ref.id,
       kind: normalizeRefKind(ref.kind),

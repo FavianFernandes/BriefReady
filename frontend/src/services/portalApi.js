@@ -3,6 +3,35 @@ export const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000")
 const VALID_REQ_STATUS = new Set(["confirmed", "unclear", "missing"]);
 const VALID_PRIORITY = new Set(["high", "medium", "low"]);
 const VALID_REF_KINDS = new Set(["website", "image", "color", "font"]);
+export const VALID_CONTROL_TYPES = new Set([
+  "text",
+  "yes_no",
+  "single",
+  "multiple",
+  "image",
+  "website",
+  "color",
+  "palette",
+  "font",
+  "date",
+  "budget",
+  "locations",
+  "image_reference",
+]);
+export const CONTROL_NEEDS_OPTIONS = new Set([
+  "single",
+  "multiple",
+  "image",
+  "website",
+  "palette",
+  "font",
+]);
+export const CONTROL_REF_KIND = {
+  image: "image",
+  website: "website",
+  palette: "color",
+  font: "font",
+};
 export const DELIVERABLE_CATEGORIES = new Set(["deliverable", "feature"]);
 
 export class PortalApiError extends Error {
@@ -47,6 +76,12 @@ function friendlyStatusMessage(status, detail) {
   }
   if (status === 423) {
     return detail || "This project is locked or its editing deadline has passed for your role.";
+  }
+  if (status === 429) {
+    return detail || "Too many requests right now. Please wait a moment before trying again.";
+  }
+  if (status === 502) {
+    return detail || "The AI service returned an invalid response. Please try again.";
   }
   if (status === 503) {
     return detail || "The project database is temporarily unavailable. Please retry in a moment.";
@@ -113,11 +148,152 @@ export function updateProject(projectId, token, { expectedRevision, content }) {
   });
 }
 
+// Upload an inspiration image using the raw File object
+export async function uploadProjectImage(
+  projectId,
+  token,
+  file,
+  label,
+  revision
+) {
+  const params = new URLSearchParams({
+    label,
+    expected_revision: String(revision),
+  });
+
+  const response = await fetch(
+    `${API_URL}/api/projects/${encodeURIComponent(projectId)}/images?${params}`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": file.type,
+      },
+      body: file,
+    }
+  );
+
+  const data = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    const detail = extractDetail(data);
+    throw new PortalApiError(
+      friendlyStatusMessage(response.status, detail),
+      response.status,
+      data?.detail
+    );
+  }
+
+  return data;
+}
+
+// Retrieve a private project image
+export async function fetchProjectImage(
+  projectId,
+  token,
+  imageId,
+  signal
+) {
+  const response = await fetch(
+    `${API_URL}/api/projects/${encodeURIComponent(projectId)}/images/${encodeURIComponent(imageId)}`,
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      signal,
+      cache: "no-store",
+    }
+  );
+
+  if (!response.ok) {
+    throw new PortalApiError(
+      friendlyStatusMessage(response.status, ""),
+      response.status
+    );
+  }
+
+  return response.blob();
+}
+
+export function suggestQuestionTypes(questions) {
+  const payload = (Array.isArray(questions) ? questions : [])
+    .filter((q) => q && String(q.id || "").trim() && String(q.question || q.text || "").trim())
+    .slice(0, 200)
+    .map((q) => ({
+      id: String(q.id).trim().slice(0, 200),
+      question: String(q.question || q.text).trim().slice(0, 4000),
+    }));
+  if (payload.length === 0) return Promise.resolve([]);
+  return requestJson("/api/questions/suggest", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function fetchVersions(projectId, token, before = null) {
+  const qs = before ? `?before=${encodeURIComponent(String(before))}` : "";
+  return requestJson(`/api/projects/${encodeURIComponent(projectId)}/versions${qs}`, {
+    method: "GET",
+    token,
+  });
+}
+
+export function fetchVersion(projectId, token, revision) {
+  return requestJson(
+    `/api/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(String(revision))}`,
+    { method: "GET", token }
+  );
+}
+
+export function compareVersions(projectId, token, revision, other) {
+  return requestJson(
+    `/api/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(String(revision))}/compare/${encodeURIComponent(String(other))}`,
+    { method: "GET", token }
+  );
+}
+
+export function restoreVersion(projectId, token, revision, expectedRevision) {
+  return requestJson(
+    `/api/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(String(revision))}/restore`,
+    {
+      method: "POST",
+      token,
+      body: { expected_revision: expectedRevision },
+    }
+  );
+}
+
 export function fetchActivity(projectId, token, after = 0) {
   const safeAfter = Math.max(0, Math.floor(Number(after) || 0));
   return requestJson(
     `/api/projects/${encodeURIComponent(projectId)}/activity?after=${safeAfter}`,
     { method: "GET", token }
+  );
+}
+
+export function sendPresence(projectId, token, payload) {
+  return requestJson(`/api/projects/${encodeURIComponent(projectId)}/presence`, {
+    method: "POST",
+    token,
+    body: payload,
+  });
+}
+
+export function fetchNotifications(projectId, token) {
+  return requestJson(`/api/projects/${encodeURIComponent(projectId)}/notifications`, {
+    method: "GET",
+    token,
+  });
+}
+
+export function markNotificationsRead(projectId, token, through) {
+  return requestJson(
+    `/api/projects/${encodeURIComponent(projectId)}/notifications/read`,
+    {
+      method: "POST",
+      token,
+      body: { through },
+    }
   );
 }
 
@@ -319,11 +495,13 @@ export function serializeReportFromApp(result, originalRequestFallback = "", vis
       };
     });
 
-  const rawChecklist = Array.isArray(visibleChecklist)
-    ? visibleChecklist.map((entry) => entry?.item ?? entry)
-    : Array.isArray(result?.checklist)
-      ? result.checklist
-      : [];
+  const rawChecklist = Array.isArray(result?.deliverables)
+    ? result.deliverables
+    : Array.isArray(visibleChecklist)
+      ? visibleChecklist.map((entry) => entry?.item ?? entry)
+      : Array.isArray(result?.checklist)
+        ? result.checklist
+        : [];
 
   const usedCheckIds = new Set();
   const checklist = rawChecklist
@@ -334,22 +512,52 @@ export function serializeReportFromApp(result, originalRequestFallback = "", vis
         id: makeUniqueId(item.id, `D${idx + 1}`, usedCheckIds),
         text: String(item.text).trim(),
         requirement_id: rawReqId ? (reqIdMap.get(rawReqId) ?? "") : "",
-        checked: Boolean(item.checked),
+        checked: Boolean(item.checked ?? item.done),
       };
     });
 
   const usedQIds = new Set();
+  const qIdMap = new Map();
   const questions = (Array.isArray(result?.questions) ? result.questions : [])
-    .filter((q) => q && String(q.question || "").trim())
+    .filter((q) => q && String(q.question || q.text || "").trim())
     .map((q, idx) => {
-      const rawReqId = String(q.requirement_id ?? "");
+      const oldId = String(q.id ?? `Q${idx + 1}`);
+      const id = makeUniqueId(oldId, `Q${idx + 1}`, usedQIds);
+      qIdMap.set(oldId, id);
+      const rawReqId = String(q.requirement_id ?? q.reqId ?? "");
       return {
-        id: makeUniqueId(q.id, `Q${idx + 1}`, usedQIds),
-        question: String(q.question).trim(),
+        id,
+        question: String(q.question || q.text).trim(),
         priority: normalizePriority(q.priority),
-        requirement_id: rawReqId ? (reqIdMap.get(rawReqId) ?? "") : "",
+        requirement_id: rawReqId ? (reqIdMap.get(rawReqId) ?? rawReqId) : "",
       };
     });
+
+  const controls = {};
+  if (result?.controls && typeof result.controls === "object") {
+    Object.entries(result.controls).forEach(([rawQId, ctrl]) => {
+      const mappedQId = qIdMap.get(rawQId) || rawQId;
+      if (!usedQIds.has(mappedQId) || !ctrl || typeof ctrl !== "object") return;
+      const type = VALID_CONTROL_TYPES.has(ctrl.type) ? ctrl.type : "text";
+      const options = CONTROL_NEEDS_OPTIONS.has(type) && Array.isArray(ctrl.options)
+        ? ctrl.options.map((o) => String(o || "").trim()).filter(Boolean).slice(0, 20)
+        : [];
+      controls[mappedQId] = {
+        type,
+        options,
+        required: Boolean(ctrl.required),
+      };
+    });
+  }
+
+  const rawAnswers = result?.answers && typeof result.answers === "object" ? result.answers : {};
+  const answers = {};
+  Object.entries(rawAnswers).forEach(([rawQId, val]) => {
+    const mappedQId = qIdMap.get(rawQId) || rawQId;
+    if (usedQIds.has(mappedQId) && String(val ?? "").trim() !== "") {
+      answers[mappedQId] = String(val);
+    }
+  });
 
   return {
     original_request: originalRequest,
@@ -357,6 +565,32 @@ export function serializeReportFromApp(result, originalRequestFallback = "", vis
     draft_brief,
     checklist,
     questions,
+    controls,
+    answers,
+
+    polls: Array.isArray(result?.polls)
+      ? result.polls.map((p) => {
+          const rawOpts = Array.isArray(p.options) ? p.options : [];
+          const stringOpts = rawOpts.map((o) => (typeof o === "string" ? o : o.label)).filter(Boolean);
+          const rawSel = p.selected_option ?? p.selected ?? null;
+          let resolvedSel = null;
+          if (rawSel) {
+            const found = rawOpts.find((o) =>
+              typeof o === "string" ? o === rawSel : o.id === rawSel || o.label === rawSel
+            );
+            resolvedSel = found ? (typeof found === "string" ? found : found.label) : null;
+          }
+          return {
+            ...p,
+            selected_option: resolvedSel,
+            options: stringOpts,
+          };
+        })
+      : [],
+
+    references: Array.isArray(result?.references)
+      ? result.references
+      : [],
   };
 }
 
@@ -401,24 +635,72 @@ export function sanitizeContentForSave(content) {
   const usedQIds = new Set();
   const validQIds = new Set();
   const questions = (Array.isArray(report.questions) ? report.questions : [])
-    .filter((q) => q && String(q.question || "").trim())
+    .filter((q) => q && String(q.question || q.text || "").trim())
     .map((q, idx) => {
       const id = makeUniqueId(q.id, `Q${idx + 1}`, usedQIds);
       validQIds.add(id);
       return {
         id,
-        question: String(q.question).trim(),
+        question: String(q.question || q.text).trim(),
         priority: normalizePriority(q.priority),
-        requirement_id: String(q.requirement_id ?? ""),
+        requirement_id: String(q.requirement_id ?? q.reqId ?? ""),
       };
     });
+
+  const usedRefIds = new Set();
+  const refKindById = new Map();
+  const references = (Array.isArray(content?.references) ? content.references : [])
+    .filter((ref) => ref && String(ref.label || "").trim() && String(ref.value || "").trim())
+    .slice(0, 50)
+    .map((ref, idx) => {
+      const kind = VALID_REF_KINDS.has(ref.kind) ? ref.kind : "website";
+      const id = makeUniqueId(ref.id, `REF${idx + 1}`, usedRefIds);
+      refKindById.set(id, kind);
+      return {
+        id,
+        kind,
+        label: String(ref.label).trim().slice(0, 160),
+        value: String(ref.value).trim().slice(0, 2000),
+      };
+    });
+
+  const controls = {};
+  if (content?.controls && typeof content.controls === "object") {
+    Object.entries(content.controls).forEach(([qid, ctrl]) => {
+      if (!validQIds.has(qid) || !ctrl || typeof ctrl !== "object") return;
+      const type = VALID_CONTROL_TYPES.has(ctrl.type) ? ctrl.type : "text";
+      const required = Boolean(ctrl.required);
+      let options = [];
+      if (CONTROL_NEEDS_OPTIONS.has(type)) {
+        const seen = new Set();
+        const rawOpts = Array.isArray(ctrl.options) ? ctrl.options : [];
+        for (const opt of rawOpts) {
+          const clean = String(opt || "").trim().slice(0, 200);
+          if (!clean) continue;
+          const lower = clean.toLowerCase();
+          if (seen.has(lower)) continue;
+          if (CONTROL_REF_KIND[type] && refKindById.get(clean) !== CONTROL_REF_KIND[type]) {
+            continue;
+          }
+          seen.add(lower);
+          options.push(clean);
+          if (options.length >= 20) break;
+        }
+        if (options.length < 2) {
+          controls[qid] = { type: "text", options: [], required };
+          return;
+        }
+      }
+      controls[qid] = { type, options, required };
+    });
+  }
 
   const answers = {};
   if (content?.answers && typeof content.answers === "object") {
     Object.entries(content.answers).forEach(([k, v]) => {
       if (!validQIds.has(k)) return;
       const text = String(v ?? "");
-      if (text.length > 0 && Object.keys(answers).length < 200) {
+      if (text.trim().length > 0 && Object.keys(answers).length < 200) {
         answers[k] = text;
       }
     });
@@ -447,20 +729,6 @@ export function sanitizeContentForSave(content) {
     })
     .filter((p) => p.options.length >= 2);
 
-  const usedRefIds = new Set();
-  const references = (Array.isArray(content?.references) ? content.references : [])
-    .filter((ref) => ref && String(ref.label || "").trim() && String(ref.value || "").trim())
-    .slice(0, 50)
-    .map((ref, idx) => {
-      const kind = VALID_REF_KINDS.has(ref.kind) ? ref.kind : "website";
-      return {
-        id: makeUniqueId(ref.id, `REF${idx + 1}`, usedRefIds),
-        kind,
-        label: String(ref.label).trim().slice(0, 160),
-        value: String(ref.value).trim().slice(0, 2000),
-      };
-    });
-
   return {
     title: String(content?.title || "Untitled Project").trim().slice(0, 120) || "Untitled Project",
     report: {
@@ -470,6 +738,7 @@ export function sanitizeContentForSave(content) {
       checklist,
       questions,
     },
+    controls,
     answers,
     polls,
     references,

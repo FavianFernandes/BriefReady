@@ -142,6 +142,7 @@ export default function ScopeStudio({
   onReportChange,
   onOpenShareModal,
   onBackToIntake,
+  onInspirationImagesChange = () => {},
   deliverableCategories = DELIVERABLE_CATEGORIES,
 }) {
   const initialData = useMemo(() => normalizeIncomingReport(report), [report]);
@@ -166,6 +167,12 @@ export default function ScopeStudio({
   const [questions, setQuestions] = useState(initialData.questions);
   const [polls, setPolls] = useState(initialData.polls);
   const [references, setReferences] = useState(initialData.references);
+  // Inspiration Board image upload
+  const [uploadedInspirationImages, setUploadedInspirationImages] = useState([]);
+  useEffect(() => {
+    onInspirationImagesChange(uploadedInspirationImages);
+  }, [uploadedInspirationImages, onInspirationImagesChange]);
+  const [inspirationUploadError, setInspirationUploadError] = useState("");
 
   const [activity, setActivity] = useState(() => [
     {
@@ -792,6 +799,53 @@ export default function ScopeStudio({
     setNewUrlVal('');
     logActivity(lens === 'client' ? 'CLIENT' : 'DEV', 'Added website reference link');
     pushToast('Reference link added', 'ok');
+  };
+  // Handle Inspiration Board image uploads
+  const handleInspirationUpload = (event) => {
+    const files = Array.from(event.target.files || []);
+    setInspirationUploadError("");
+
+    const validFiles = [];
+    const allowedTypes = ["image/png", "image/jpeg"];
+
+    files.forEach((file) => {
+      if (!allowedTypes.includes(file.type)) {
+        setInspirationUploadError("Only PNG, JPG and WEBP images are allowed.");
+        return;
+      }
+
+      if (file.size > 4 * 1024 * 1024) {
+        setInspirationUploadError(`${file.name} exceeds 5 MB.`);
+        return;
+      }
+
+      validFiles.push({
+        id: createId("img"),
+        name: file.name,
+        file: file,
+        url: URL.createObjectURL(file),
+      });
+    });
+
+    setUploadedInspirationImages((previous) => [
+      ...previous,
+      ...validFiles,
+    ]);
+
+    event.target.value = "";
+  };
+
+  // Remove an uploaded image
+  const removeInspirationImage = (id) => {
+    setUploadedInspirationImages((previous) => {
+      const image = previous.find((item) => item.id === id);
+
+      if (image) {
+        URL.revokeObjectURL(image.url);
+      }
+
+      return previous.filter((item) => item.id !== id);
+    });
   };
 
   const orbitNodes = useMemo(() => {
@@ -2121,11 +2175,76 @@ export default function ScopeStudio({
                 ))}
 
                 <div className="ss-upload-hook">
-                  <UploadCloud size={26} />
-                  <div style={{ fontSize: '0.88rem', fontWeight: 500, color: 'var(--ss-ink-soft)' }}>
-                    Image &amp; Logo Upload
+                  <input
+                    type="file"
+                    id="inspiration-upload"
+                    accept="image/png,image/jpeg"
+                    multiple
+                    hidden
+                    onChange={handleInspirationUpload}
+                  />
+
+                  <label
+                    htmlFor="inspiration-upload"
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      gap: "10px",
+                      cursor: "pointer",
+                      padding: "15px"
+                    }}
+                  >
+                    <UploadCloud size={26} />
+
+                    <strong>Image &amp; Logo Upload</strong>
+
+                    <span className="ss-muted-mono">
+                      Click to upload images · PNG · JPG
+                    </span>
+
+                    <span className="ss-muted-mono">
+                      Maximum 5 MB per image
+                    </span>
+                  </label>
+
+                  {inspirationUploadError && (
+                    <p style={{ color: "#ff9585" }}>
+                      {inspirationUploadError}
+                    </p>
+                  )}
+
+                  <div style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill,minmax(120px,1fr))",
+                    gap: "12px",
+                    marginTop: "15px"
+                  }}>
+                    {uploadedInspirationImages.map((image) => (
+                      <div key={image.id} className="ss-glass ss-panel">
+                        <img
+                          src={image.url}
+                          alt={image.name}
+                          style={{
+                            width: "100%",
+                            height: "110px",
+                            objectFit: "cover",
+                            borderRadius: "5px"
+                          }}
+                        />
+
+                        <p>{image.name}</p>
+
+                        <button
+                          type="button"
+                          className="ss-btn ss-btn-ghost"
+                          onClick={() => removeInspirationImage(image.id)}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
                   </div>
-                  <div className="ss-muted-mono">Next Release Hook — Backend Storage Ready Soon</div>
                 </div>
               </div>
 

@@ -18,10 +18,13 @@ import {
   isFutureIso,
   serializeReportFromApp,
   toIsoWithOffset,
+  uploadProjectImage,
 } from "../services/portalApi";
 import "./ProjectDashboard.css";
 
 function suggestTitle(result, projectTypeLabel) {
+  const explicitTitle = String(result?.title || "").trim();
+  if (explicitTitle) return explicitTitle.slice(0, 120);
   const fromBrief = Array.isArray(result?.draft_brief)
     ? result.draft_brief.find((b) =>
         /project|title|website|product/i.test(String(b?.label || ""))
@@ -37,6 +40,10 @@ function suggestTitle(result, projectTypeLabel) {
 
 export default function GenerateDashboardModal({
   result,
+  polls = [],
+  references = [],
+  answers = {},
+  pendingImages = [],
   originalRequestText,
   visibleChecklist,
   projectTypeLabel,
@@ -48,6 +55,7 @@ export default function GenerateDashboardModal({
   const [includeStarterPolls, setIncludeStarterPolls] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [uploadWarning, setUploadWarning] = useState("");
   const [created, setCreated] = useState(null);
   const [copiedKey, setCopiedKey] = useState("");
 
@@ -74,25 +82,74 @@ export default function GenerateDashboardModal({
 
     setSubmitting(true);
     setError("");
+    setUploadWarning("");
 
     try {
+      const mergedAnswers = {
+        ...(answers && typeof answers === "object" ? answers : {}),
+        ...(reportPreview.answers && typeof reportPreview.answers === "object"
+          ? reportPreview.answers
+          : {}),
+      };
+      const basePolls = reportPreview.polls?.length
+        ? reportPreview.polls
+        : Array.isArray(polls)
+          ? polls
+          : [];
+      const baseRefs = reportPreview.references?.length
+        ? reportPreview.references
+        : Array.isArray(references)
+          ? references
+          : [];
+
       const data = await createProject({
         content: {
           title: cleanTitle,
           report: reportPreview,
-          answers: {},
-          polls: includeStarterPolls ? createStarterPolls() : [],
-          references: [],
+          controls: reportPreview.controls || {},
+          answers: mergedAnswers,
+          polls: [
+            ...basePolls,
+            ...(includeStarterPolls ? createStarterPolls() : []),
+          ],
+          references: baseRefs,
         },
         editDeadline,
       });
 
+      let latestProject = data.project;
+      const failedUploads = [];
+      const validPending = (Array.isArray(pendingImages) ? pendingImages : []).filter(
+        (item) => item && item.file instanceof File
+      );
+
+      for (const item of validPending) {
+        try {
+          const uploaded = await uploadProjectImage(
+            latestProject.id,
+            data.owner_token,
+            item.file,
+            String(item.label || item.file.name || "Inspiration Image").slice(0, 160),
+            latestProject.revision
+          );
+          latestProject = uploaded;
+        } catch (uploadErr) {
+          failedUploads.push(`${item.label || item.file.name}: ${uploadErr.message}`);
+        }
+      }
+
+      if (failedUploads.length > 0) {
+        setUploadWarning(
+          `Dashboard created, but ${failedUploads.length} pending image upload(s) failed: ${failedUploads.join("; ")}`
+        );
+      }
+
       const links = buildPortalLinks(
-        data.project.id,
+        latestProject.id,
         data.owner_token,
         data.client_token
       );
-      setCreated({ data, links });
+      setCreated({ data: { ...data, project: latestProject }, links });
     } catch (err) {
       setError(err.message || "Could not create the project dashboard. Please try again.");
     } finally {
@@ -223,6 +280,13 @@ export default function GenerateDashboardModal({
                 — the backend stores only hashed tokens and cannot recover lost links.
               </span>
             </div>
+
+            {uploadWarning && (
+              <div className="portal-alert warn" role="alert">
+                <AlertCircle size={16} />
+                <span>{uploadWarning}</span>
+              </div>
+            )}
 
             <div className="portal-link-card dev">
               <div className="portal-link-card-head">

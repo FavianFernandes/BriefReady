@@ -6,25 +6,27 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   CircleHelp,
   ClipboardList,
   Clock,
-  ExternalLink,
   FileText,
-  Globe,
-  Image,
+  History,
   Layers3,
   Lock,
   Palette,
   Pencil,
   Plus,
+  Printer,
   RefreshCw,
   Save,
+  Search,
   ShieldCheck,
   Sparkles,
   Target,
   Trash2,
-  Type,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -32,17 +34,58 @@ import {
   createStarterPolls,
   DELIVERABLE_CATEGORIES,
   fetchActivity,
+  sendPresence,
+  fetchNotifications,
+  markNotificationsRead,
   fetchProject,
   formatDisplayDate,
   isFutureIso,
-  isSafeHttpUrl,
-  isValidHexColor,
   reopenProject,
   requestAccess,
   toIsoWithOffset,
   updateProject,
 } from "../services/portalApi";
+import InteractiveQuestionRenderer from "./interactive/InteractiveQuestionRenderer";
+import ReferenceUploader from "./interactive/ReferenceUploader";
+import RevisionHistoryPanel from "./interactive/RevisionHistoryPanel";
+import { getCachedSuggestionsForBatch } from "./interactive/questionSuggestCache";
 import "./ProjectDashboard.css";
+
+function formatRelativeTime(iso) {
+  if (!iso) return "";
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  return `${diffDay}d ago`;
+}
+
+function formatAnswerForPrint(raw, control, references = []) {
+  if (!raw || !String(raw).trim()) return "Pending client decision";
+  const type = control?.type || "text";
+  try {
+    if (type === "budget") {
+      const obj = JSON.parse(raw);
+      return `${obj.currency} ${obj.min} – ${obj.max}`;
+    }
+    if (type === "multiple" || type === "locations") {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) return arr.join(", ");
+    }
+  } catch {
+    // fallback to raw
+  }
+  if (["image", "website", "palette", "font", "image_reference"].includes(type)) {
+    const ref = references.find((r) => r.id === raw);
+    if (ref) return `${ref.label} (${ref.value})`;
+  }
+  return String(raw);
+}
 
 const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
 const POLL_INTERVAL_MS = 12000;
@@ -87,6 +130,18 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   const [reopenDeadlineLocal, setReopenDeadlineLocal] = useState("");
 
   const [activityEvents, setActivityEvents] = useState([]);
+  const [participants, setParticipants] = useState([]);
+  const [notifications, setNotifications] = useState([]);
+  const [activeTab, setActiveTab] = useState("overview");
+  const [reqFilter, setReqFilter] = useState("all");
+  const [reqSearch, setReqSearch] = useState("");
+  const [openEvidenceIds, setOpenEvidenceIds] = useState(() => new Set());
+  const [collapsedReqIds, setCollapsedReqIds] = useState(() => new Set());
+  const [suggestedTypes, setSuggestedTypes] = useState({});
+
+  const sessionIdRef = useRef(crypto.randomUUID());
+  const activeFieldRef = useRef(null);
+  const presenceBusyRef = useRef(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [showActivity, setShowActivity] = useState(false);
   const [toasts, setToasts] = useState([]);
@@ -119,7 +174,13 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
   // Question add/edit forms
   const [isAddingQ, setIsAddingQ] = useState(false);
-  const [newQ, setNewQ] = useState({ question: "", priority: "high" });
+  const [newQ, setNewQ] = useState({
+    question: "",
+    priority: "high",
+    type: "text",
+    options: [],
+    required: true,
+  });
   const [editingQId, setEditingQId] = useState(null);
   const [editQ, setEditQ] = useState({ question: "", priority: "medium" });
 
@@ -129,10 +190,8 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   const [newPollOptionsText, setNewPollOptionsText] = useState("");
   const [pollFormError, setPollFormError] = useState("");
 
-  // Reference add form
-  const [isAddingRef, setIsAddingRef] = useState(false);
-  const [newRef, setNewRef] = useState({ kind: "website", label: "", value: "" });
-  const [refFormError, setRefFormError] = useState("");
+  // Reference & question suggestion state
+  const lastSuggestSigRef = useRef("");
 
   const projectRef = useRef(null);
   const draftRef = useRef(null);
@@ -440,6 +499,139 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     };
   }, [hasProject, token, drainActivity]);
 
+  // PHASE 4: Real-time participant presence
+  useEffect(() => {
+    if (!project || !token) return undefined;
+
+    let stopped = false;
+    let timer;
+
+    const heartbeat = async () => {
+      if (stopped || document.visibilityState !== "visible") return;
+      if (presenceBusyRef.current) return;
+
+      presenceBusyRef.current = true;
+
+      try {
+        const response = await sendPresence(projectId, token, {
+          session_id: sessionIdRef.current,
+          name: project.role === "developer" ? "Developer" : "Client",
+          field: activeFieldRef.current,
+        });
+
+        if (!stopped) {
+          setParticipants(Array.isArray(response?.people) ? response.people : []);
+          if (typeof response?.unread === "number") {
+            setUnreadCount(response.unread);
+          }
+        }
+      } catch (error) {
+        console.warn("Presence failed:", error.message);
+      } finally {
+        presenceBusyRef.current = false;
+
+        if (!stopped) {
+          timer = setTimeout(heartbeat, 15000);
+        }
+      }
+    };
+
+    heartbeat();
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        clearTimeout(timer);
+        heartbeat();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [projectId, token, project?.role]);
+
+  
+  // PHASE 4: Fetch collaboration notifications (real unread inbox)
+  const loadNotifications = useCallback(async () => {
+    if (!projectId || !token) return;
+    try {
+      const response = await fetchNotifications(projectId, token);
+      const events = Array.isArray(response)
+        ? response
+        : Array.isArray(response?.events)
+          ? response.events
+          : [];
+      setNotifications(events);
+      setUnreadCount(events.length);
+    } catch (error) {
+      console.warn("Notification loading failed:", error.message);
+    }
+  }, [projectId, token]);
+
+  useEffect(() => {
+    if (!project || !token) return undefined;
+    loadNotifications();
+
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        loadNotifications();
+      }
+    }, 12000);
+
+    return () => {
+      clearInterval(timer);
+    };
+  }, [project, token, loadNotifications]);
+
+  const handleMarkNotificationsRead = async () => {
+    if (!notifications.length || !token) return;
+    try {
+      const maxId = Math.max(...notifications.map((n) => Number(n.id) || 0));
+      if (maxId <= 0) return;
+      const res = await markNotificationsRead(projectId, token, maxId);
+      setUnreadCount(typeof res?.unread === "number" ? res.unread : 0);
+      setNotifications([]);
+    } catch (error) {
+      console.warn("Mark notifications read failed:", error.message);
+    }
+  };
+
+  // PHASE 2: Batch-fetch question control suggestions once per question batch (cached)
+  const questionsBatchSig = useMemo(() => {
+    const qs = draft?.report?.questions || [];
+    return qs.map((q) => `${q.id}:${q.question}`).join("|");
+  }, [draft?.report?.questions]);
+
+  useEffect(() => {
+    const qs = draft?.report?.questions || [];
+    if (!questionsBatchSig || qs.length === 0) return;
+    if (lastSuggestSigRef.current === questionsBatchSig) return;
+    lastSuggestSigRef.current = questionsBatchSig;
+
+    let cancelled = false;
+    getCachedSuggestionsForBatch(qs)
+      .then((map) => {
+        if (cancelled) return;
+        setSuggestedTypes((prev) => {
+          const next = { ...prev };
+          Object.entries(map).forEach(([qid, sug]) => {
+            next[qid] = sug.type;
+          });
+          return next;
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [questionsBatchSig, draft?.report?.questions]);
+
+
   const handleManualRefresh = async () => {
     if (isDirtyRef.current && !window.confirm("Discard unsaved local edits and load the latest server version?")) {
       return;
@@ -487,6 +679,21 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
   const handleApprove = async () => {
     if (!project || actionBusy) return;
+
+    const currentDraft = draftRef.current;
+    const missingRequired = (currentDraft?.report?.questions || []).filter((q) => {
+      const ctrl = currentDraft?.controls?.[q.id];
+      const ans = String(currentDraft?.answers?.[q.id] || "").trim();
+      return Boolean(ctrl?.required) && !ans;
+    });
+    if (missingRequired.length > 0) {
+      setActiveTab("decisions");
+      setActionError(
+        `Please answer ${missingRequired.length} required decision${missingRequired.length === 1 ? "" : "s"} before approving.`
+      );
+      return;
+    }
+
     setActionBusy("approve");
     setActionError("");
 
@@ -708,19 +915,35 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   // Question handlers
   const handleAddQuestion = () => {
     if (!newQ.question.trim()) return;
+    const newId = `Q-user-${Date.now()}`;
+
     applyDraftChange((next) => {
       next.report.questions = [
         ...next.report.questions,
         {
-          id: `Q-user-${Date.now()}`,
+          id: newId,
           question: newQ.question.trim(),
           priority: newQ.priority,
           requirement_id: "",
         },
       ];
+      if (!next.controls) next.controls = {};
+      next.controls[newId] = {
+        type: newQ.type || "text",
+        options: Array.isArray(newQ.options) ? newQ.options : [],
+        required: Boolean(newQ.required),
+      };
       return next;
     });
-    setNewQ({ question: "", priority: "high" });
+
+    setNewQ({
+      question: "",
+      priority: "high",
+      type: "text",
+      options: [],
+      required: true,
+    });
+
     setIsAddingQ(false);
   };
 
@@ -729,6 +952,9 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
       next.report.questions = next.report.questions.filter((q) => q.id !== id);
       if (next.answers && Object.prototype.hasOwnProperty.call(next.answers, id)) {
         delete next.answers[id];
+      }
+      if (next.controls && Object.prototype.hasOwnProperty.call(next.controls, id)) {
+        delete next.controls[id];
       }
       return next;
     });
@@ -776,42 +1002,72 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     });
   };
 
-  // Reference handlers
-  const handleAddReference = () => {
-    const label = newRef.label.trim();
-    const value = newRef.value.trim();
-    if (!label) {
-      setRefFormError("Enter a short label for this reference.");
-      return;
-    }
-    if ((newRef.kind === "website" || newRef.kind === "image") && !isSafeHttpUrl(value)) {
-      setRefFormError("Enter a valid URL starting with https:// or http://");
-      return;
-    }
-    if (newRef.kind === "color" && !isValidHexColor(value)) {
-      setRefFormError("Enter a 6-digit hex colour such as #185C45.");
-      return;
-    }
-    if (newRef.kind === "font" && !value) {
-      setRefFormError("Enter a font name such as Inter or Space Grotesk.");
-      return;
-    }
-
+  // Inspiration Board reference handlers
+  const handleAddBoardReference = ({ kind, label, value }) => {
     applyDraftChange((next) => {
       next.references = [
         ...(Array.isArray(next.references) ? next.references : []),
         {
           id: `REF-${Date.now()}`,
-          kind: newRef.kind,
+          kind,
           label,
-          value: newRef.kind === "color" ? value.toUpperCase() : value,
+          value,
         },
       ];
       return next;
     });
-    setNewRef({ kind: newRef.kind, label: "", value: newRef.kind === "color" ? "#116466" : "" });
-    setRefFormError("");
-    setIsAddingRef(false);
+  };
+
+  const handleRemoveBoardReference = (refId) => {
+    applyDraftChange((next) => {
+      next.references = (next.references || []).filter((x) => x.id !== refId);
+      if (next.controls && typeof next.controls === "object") {
+        Object.keys(next.controls).forEach((qid) => {
+          const ctrl = next.controls[qid];
+          if (ctrl && Array.isArray(ctrl.options) && ctrl.options.includes(refId)) {
+            ctrl.options = ctrl.options.filter((optId) => optId !== refId);
+          }
+        });
+      }
+      if (next.answers && typeof next.answers === "object") {
+        Object.keys(next.answers).forEach((qid) => {
+          if (next.answers[qid] === refId) {
+            delete next.answers[qid];
+          }
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleUploadedProject = (updatedServerProject, autoSelectForQId = null, newRefId = null) => {
+    if (!updatedServerProject) return;
+    if (isDirtyRef.current && autoSelectForQId && newRefId) {
+      // Preserve unsaved local edits while merging new server revision & reference
+      projectRef.current = updatedServerProject;
+      setProject(updatedServerProject);
+      applyDraftChange((next) => {
+        const serverRefs = updatedServerProject.content?.references || [];
+        const added = serverRefs.find((r) => r.id === newRefId);
+        if (added && !(next.references || []).some((r) => r.id === added.id)) {
+          next.references = [...(next.references || []), added];
+        }
+        if (!next.answers) next.answers = {};
+        next.answers[autoSelectForQId] = newRefId;
+        return next;
+      });
+      return;
+    }
+
+    syncServerProject(updatedServerProject, !isDirtyRef.current);
+    if (autoSelectForQId && newRefId) {
+      applyDraftChange((next) => {
+        if (!next.answers) next.answers = {};
+        next.answers[autoSelectForQId] = newRefId;
+        return next;
+      });
+    }
+    pushToast(`Image uploaded (Rev ${updatedServerProject.revision}).`, "ok");
   };
 
   const stats = useMemo(() => {
@@ -819,24 +1075,87 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     const checklist = draft?.report?.checklist || [];
     const qs = draft?.report?.questions || [];
     const ans = draft?.answers || {};
+    const polls = draft?.polls || [];
+    const confirmed = reqs.filter((r) => normalizeStatus(r.status) === "confirmed").length;
+    const unclear = reqs.filter((r) => normalizeStatus(r.status) === "unclear").length;
+    const missing = reqs.filter((r) => normalizeStatus(r.status) === "missing").length;
+    const delDone = checklist.filter((c) => Boolean(c.checked)).length;
+    const delTotal = checklist.length;
+    const qAnswered = qs.filter((q) => String(ans[q.id] || "").trim().length > 0).length;
+    const qTotal = qs.length;
+    const pollsAnswered = polls.filter((p) => Boolean(p.selected_option)).length;
+    const pollsTotal = polls.length;
+    const totalDecisions = qTotal + pollsTotal;
+    const resolvedDecisions = qAnswered + pollsAnswered;
+    const pendingDecisions = Math.max(0, totalDecisions - resolvedDecisions);
+    const totalItems = reqs.length + totalDecisions;
+    const resolvedItems = confirmed + resolvedDecisions;
+    const progressPercent = totalItems > 0 ? Math.round((resolvedItems / totalItems) * 100) : 0;
+
     return {
-      confirmed: reqs.filter((r) => normalizeStatus(r.status) === "confirmed").length,
-      unclear: reqs.filter((r) => normalizeStatus(r.status) === "unclear").length,
-      missing: reqs.filter((r) => normalizeStatus(r.status) === "missing").length,
-      delDone: checklist.filter((c) => Boolean(c.checked)).length,
-      delTotal: checklist.length,
-      qAnswered: qs.filter((q) => String(ans[q.id] || "").trim().length > 0).length,
-      qTotal: qs.length,
+      confirmed,
+      unclear,
+      missing,
+      delDone,
+      delTotal,
+      qAnswered,
+      qTotal,
+      pollsAnswered,
+      pollsTotal,
+      pendingDecisions,
+      progressPercent,
     };
   }, [draft]);
 
   const sortedQuestions = useMemo(() => {
     const list = draft?.report?.questions || [];
+    const ans = draft?.answers || {};
+    const isClient = project?.role === "client";
     return [...list].sort((a, b) => {
+      if (isClient) {
+        const aUnresolved = !String(ans[a.id] || "").trim();
+        const bUnresolved = !String(ans[b.id] || "").trim();
+        if (aUnresolved !== bUnresolved) return aUnresolved ? -1 : 1;
+      }
       const ra = PRIORITY_RANK[normalizePriority(a.priority)] ?? 1;
       const rb = PRIORITY_RANK[normalizePriority(b.priority)] ?? 1;
       return ra - rb;
     });
+  }, [draft, project?.role]);
+
+  const filteredRequirements = useMemo(() => {
+    const reqs = draft?.report?.requirements || [];
+    const needle = reqSearch.trim().toLowerCase();
+    return reqs.filter((r) => {
+      const st = normalizeStatus(r.status);
+      if (reqFilter !== "all" && st !== reqFilter) return false;
+      if (!needle) return true;
+      return (
+        String(r.title || "").toLowerCase().includes(needle) ||
+        String(r.detail || "").toLowerCase().includes(needle) ||
+        String(r.category || "").toLowerCase().includes(needle)
+      );
+    });
+  }, [draft, reqFilter, reqSearch]);
+
+  const printSummaries = useMemo(() => {
+    const qs = draft?.report?.questions || [];
+    const controls = draft?.controls || {};
+    const ans = draft?.answers || {};
+    let budget = "";
+    let deliveryDeadline = "";
+    for (const q of qs) {
+      const c = controls[q.id];
+      const raw = ans[q.id];
+      if (!c || !raw) continue;
+      if (c.type === "budget" && !budget) {
+        budget = formatAnswerForPrint(raw, c, draft?.references || []);
+      }
+      if (c.type === "date" && !deliveryDeadline) {
+        deliveryDeadline = raw;
+      }
+    }
+    return { budget, deliveryDeadline };
   }, [draft]);
 
   const reversedActivity = useMemo(
@@ -910,6 +1229,45 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
           </div>
 
           <div className="portal-topbar-right">
+            {/* Online participants (advisory presence) */}
+            {participants.length > 0 && (
+              <div
+                className="portal-online-users"
+                title="Advisory presence — multiple people may view or edit simultaneously"
+              >
+                <span className="portal-online-count">
+                  <Users size={12} /> {participants.length} online
+                </span>
+                {participants.map((p) => {
+                  const isSelf = p.session_id === sessionIdRef.current;
+                  const initials = String(p.name || p.role || "?")
+                    .split(/\s+/)
+                    .map((part) => part[0])
+                    .join("")
+                    .slice(0, 2)
+                    .toUpperCase();
+                  return (
+                    <span
+                      key={p.session_id}
+                      title={`${p.name} (${p.role})${isSelf ? " · You" : ""}${p.field ? ` · editing ${p.field}` : ""}`}
+                      className={`portal-online-avatar ${p.role === "client" ? "client" : "dev"}`}
+                    >
+                      {initials}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="portal-btn ghost small"
+              onClick={() => window.print()}
+              title="Print or save PDF report"
+            >
+              <Printer size={13} /> Print
+            </button>
+
             <span className={`portal-save-chip ${saveState}`}>{saveLabel}</span>
 
             {canEdit && (saveState === "dirty" || saveState === "error") && (
@@ -935,14 +1293,8 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
             <button
               type="button"
               className={`portal-icon-btn bell ${unreadCount > 0 ? "has-unread" : ""}`}
-              onClick={() => {
-                setShowActivity((v) => {
-                  const next = !v;
-                  if (next) setUnreadCount(0);
-                  return next;
-                });
-              }}
-              aria-label="Toggle activity notifications"
+              onClick={() => setShowActivity((previous) => !previous)}
+              aria-label="Toggle notifications and activity"
             >
               <Bell size={15} />
               {unreadCount > 0 && <span className="portal-bell-count">{unreadCount}</span>}
@@ -951,20 +1303,69 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
         </div>
       </header>
 
-      {/* Activity Drawer */}
+      {/* Notifications & Activity Dropdown / Drawer */}
       {showActivity && (
-        <aside className="portal-activity-drawer" aria-label="Activity notifications">
+        <aside className="portal-activity-drawer" aria-label="Notifications and activity">
           <div className="portal-activity-head">
-            <h3><Bell size={15} /> Change History</h3>
-            <button
-              type="button"
-              className="portal-icon-close"
-              onClick={() => setShowActivity(false)}
-              aria-label="Close activity"
-            >
-              <X size={16} />
-            </button>
+            <h3>
+              <Bell size={15} /> Notifications ({unreadCount})
+            </h3>
+            <div className="portal-activity-head-actions">
+              {notifications.length > 0 && (
+                <button
+                  type="button"
+                  className="portal-btn ghost small"
+                  onClick={handleMarkNotificationsRead}
+                >
+                  Mark read
+                </button>
+              )}
+              <button
+                type="button"
+                className="portal-icon-close"
+                onClick={() => setShowActivity(false)}
+                aria-label="Close notifications"
+              >
+                <X size={16} />
+              </button>
+            </div>
           </div>
+
+          {notifications.length > 0 && (
+            <div className="iq-notif-section">
+              <div className="iq-notif-list">
+                {notifications.map((ev) => (
+                  <div className="portal-activity-item unread" key={`notif-${ev.id}`}>
+                    <div className="portal-activity-meta">
+                      <span className={`portal-role-pill ${ev.actor}`}>{ev.actor}</span>
+                      <span>REV {ev.revision}</span>
+                      <small>{formatRelativeTime(ev.created_at)}</small>
+                    </div>
+                    <strong>{ev.action}</strong>
+                    {Array.isArray(ev.changes) && ev.changes.length > 0 && (
+                      <ul>
+                        {ev.changes.map((c, i) => (
+                          <li key={i}>{c}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <button
+                      type="button"
+                      className="portal-btn ghost small"
+                      onClick={() => {
+                        setActiveTab("history");
+                        setShowActivity(false);
+                      }}
+                    >
+                      View changes
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="iq-notif-divider">Recent Project Activity</div>
           {reversedActivity.length === 0 ? (
             <p className="portal-empty">No activity recorded yet.</p>
           ) : (
@@ -974,7 +1375,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                   <div className="portal-activity-meta">
                     <span className={`portal-role-pill ${ev.actor}`}>{ev.actor}</span>
                     <span>REV {ev.revision}</span>
-                    <small>{formatDisplayDate(ev.created_at)}</small>
+                    <small>{formatRelativeTime(ev.created_at) || formatDisplayDate(ev.created_at)}</small>
                   </div>
                   <strong>{ev.action}</strong>
                   {Array.isArray(ev.changes) && ev.changes.length > 0 && (
@@ -1202,81 +1603,197 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
           )}
         </section>
 
-        {/* Quick Section Nav */}
+        {/* Section Tabs */}
         <nav className="portal-jump-nav" aria-label="Dashboard sections">
-          <button type="button" onClick={() => jumpTo("pd-overview")}>Overview</button>
-          <button type="button" onClick={() => jumpTo("pd-requirements")}>Requirements</button>
-          <button type="button" onClick={() => jumpTo("pd-brief")}>Brief &amp; Deliverables</button>
-          <button type="button" onClick={() => jumpTo("pd-questions")}>Questions &amp; Answers</button>
-          <button type="button" onClick={() => jumpTo("pd-design")}>Design &amp; References</button>
+          {[
+            { id: "overview", label: "Overview" },
+            { id: "requirements", label: `Requirements (${draft.report.requirements.length})` },
+            {
+              id: "decisions",
+              label: `Decisions (${stats.pendingDecisions > 0 ? `${stats.pendingDecisions} pending` : "Complete"})`,
+            },
+            { id: "inspiration", label: `Inspiration Board (${draft.references?.length || 0})` },
+            { id: "deliverables", label: `Deliverables (${stats.delTotal})` },
+            { id: "history", label: "History & Approval" },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className={activeTab === tab.id ? "active" : ""}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
         </nav>
 
         {/* 1. Overview */}
-        <section className="portal-card" id="pd-overview">
-          <div className="portal-title-row">
-            {canEdit ? (
-              <input
-                type="text"
-                className="portal-title-input"
-                maxLength={120}
-                value={draft.title}
-                onChange={(e) =>
-                  applyDraftChange((next) => {
-                    next.title = e.target.value;
-                    return next;
-                  })
-                }
-                aria-label="Project title"
-              />
-            ) : (
-              <h1 className="portal-title-static">{draft.title}</h1>
-            )}
-          </div>
+        {activeTab === "overview" && (
+          <section className="portal-card" id="pd-overview">
+            <div className="portal-title-row">
+              {canEdit ? (
+                <input
+                  type="text"
+                  className="portal-title-input"
+                  maxLength={120}
+                  value={draft.title}
+                  onFocus={() => {
+                    activeFieldRef.current = "title";
+                  }}
+                  onChange={(e) =>
+                    applyDraftChange((next) => {
+                      next.title = e.target.value;
+                      return next;
+                    })
+                  }
+                  aria-label="Project title"
+                />
+              ) : (
+                <h1 className="portal-title-static">{draft.title}</h1>
+              )}
+              <span className="portal-rev-pill">REV {project.revision}</span>
+            </div>
 
-          <div className="portal-stats-grid">
-            <div className="portal-stat ok">
-              <strong>{stats.confirmed}</strong>
-              <span>Confirmed</span>
+            <div className="iq-overview-progress">
+              <div className="iq-overview-progress-head">
+                <span>Scope &amp; Decision Progress</span>
+                <strong>{stats.progressPercent}%</strong>
+              </div>
+              <div className="iq-overview-progress-track">
+                <div
+                  className="iq-overview-progress-fill"
+                  style={{ width: `${stats.progressPercent}%` }}
+                />
+              </div>
             </div>
-            <div className="portal-stat warn">
-              <strong>{stats.unclear}</strong>
-              <span>Unclear</span>
-            </div>
-            <div className="portal-stat miss">
-              <strong>{stats.missing}</strong>
-              <span>Missing</span>
-            </div>
-            <div className="portal-stat info">
-              <strong>{stats.delDone}/{stats.delTotal}</strong>
-              <span>Deliverables</span>
-            </div>
-            <div className="portal-stat info">
-              <strong>{stats.qAnswered}/{stats.qTotal}</strong>
-              <span>Answered</span>
-            </div>
-          </div>
 
-          <div className="portal-original-box">
-            <span className="portal-mini-label">ORIGINAL CLIENT REQUEST · READ-ONLY</span>
-            <p>{draft.report.original_request || "No original request recorded."}</p>
-          </div>
-        </section>
+            <div className="portal-stats-grid">
+              <div className="portal-stat ok">
+                <strong>{stats.confirmed}</strong>
+                <span>Confirmed</span>
+              </div>
+              <div className="portal-stat warn">
+                <strong>{stats.unclear}</strong>
+                <span>Unclear</span>
+              </div>
+              <div className="portal-stat miss">
+                <strong>{stats.missing}</strong>
+                <span>Missing</span>
+              </div>
+              <div className="portal-stat info">
+                <strong>{stats.pendingDecisions}</strong>
+                <span>Pending Decisions</span>
+              </div>
+              <div className="portal-stat info">
+                <strong>{stats.delDone}/{stats.delTotal}</strong>
+                <span>Deliverables</span>
+              </div>
+            </div>
 
-        {/* 2. Requirements */}
-        <section className="portal-card" id="pd-requirements">
-          <div className="portal-card-head">
-            <h2><Target size={18} /> Requirements</h2>
-            {canEdit && (
+            <div className="iq-overview-meta-grid">
+              <div className="iq-meta-tile">
+                <small>APPROVAL STATE</small>
+                <strong>
+                  {project.locked
+                    ? "Locked · Mutually Approved"
+                    : project.developer_approved || project.client_approved
+                      ? "Partial Approval"
+                      : "In Review"}
+                </strong>
+              </div>
+              <div className="iq-meta-tile">
+                <small>PORTAL EDITING DEADLINE</small>
+                <strong>{formatDisplayDate(project.edit_deadline)}</strong>
+              </div>
+              <div className="iq-meta-tile">
+                <small>ONLINE PARTICIPANTS (ADVISORY)</small>
+                <strong>
+                  {participants.length > 0
+                    ? participants.map((p) => `${p.name} (${p.role})`).join(", ")
+                    : "Only you"}
+                </strong>
+              </div>
+            </div>
+
+            <div className="iq-overview-actions">
               <button
                 type="button"
-                className="portal-btn secondary small"
-                onClick={() => setIsAddingReq(true)}
-                disabled={isAddingReq}
+                className="portal-btn primary"
+                onClick={() => setActiveTab("decisions")}
               >
-                <Plus size={13} /> Add requirement
+                {project.role === "client"
+                  ? `Answer Pending Decisions (${stats.pendingDecisions})`
+                  : "Review Decisions & Controls"}
               </button>
-            )}
-          </div>
+              <button
+                type="button"
+                className="portal-btn secondary"
+                onClick={() => setActiveTab("inspiration")}
+              >
+                Open Inspiration Board
+              </button>
+              <button
+                type="button"
+                className="portal-btn ghost"
+                onClick={() => window.print()}
+              >
+                <Printer size={14} /> Print / PDF Report
+              </button>
+            </div>
+
+            <div className="portal-original-box">
+              <span className="portal-mini-label">ORIGINAL CLIENT REQUEST · READ-ONLY</span>
+              <p>{draft.report.original_request || "No original request recorded."}</p>
+            </div>
+          </section>
+        )}
+
+        {/* 2. Requirements */}
+        {activeTab === "requirements" && (
+          <section className="portal-card" id="pd-requirements">
+            <div className="portal-card-head">
+              <h2><Target size={18} /> Requirements</h2>
+              {canEdit && (
+                <button
+                  type="button"
+                  className="portal-btn secondary small"
+                  onClick={() => setIsAddingReq(true)}
+                  disabled={isAddingReq}
+                >
+                  <Plus size={13} /> Add requirement
+                </button>
+              )}
+            </div>
+
+            <div className="iq-filter-bar">
+              <div className="iq-search-box">
+                <Search size={14} />
+                <input
+                  type="text"
+                  value={reqSearch}
+                  onChange={(e) => setReqSearch(e.target.value)}
+                  placeholder="Filter requirements..."
+                  aria-label="Filter requirements"
+                />
+              </div>
+              <div className="iq-filter-pills">
+                {[
+                  { id: "all", label: `All (${draft.report.requirements.length})` },
+                  { id: "confirmed", label: `Confirmed (${stats.confirmed})` },
+                  { id: "unclear", label: `Unclear (${stats.unclear})` },
+                  { id: "missing", label: `Missing (${stats.missing})` },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`iq-chip-btn ${reqFilter === f.id ? "active" : ""}`}
+                    onClick={() => setReqFilter(f.id)}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
           {isAddingReq && canEdit && (
             <div className="portal-inline-form">
@@ -1337,12 +1854,18 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
             </div>
           )}
 
-          {draft.report.requirements.length === 0 ? (
-            <p className="portal-empty">No requirements listed.</p>
+          {filteredRequirements.length === 0 ? (
+            <p className="portal-empty">
+              {draft.report.requirements.length === 0
+                ? "No requirements listed."
+                : "No requirements match the current filter."}
+            </p>
           ) : (
-            draft.report.requirements.map((r) => {
+            filteredRequirements.map((r) => {
               const st = normalizeStatus(r.status);
               const isEditing = editingReqId === r.id;
+              const isCollapsed = collapsedReqIds.has(r.id);
+              const showEvidence = openEvidenceIds.has(r.id);
               return (
                 <div className="portal-row" key={r.id}>
                   {isEditing && canEdit ? (
@@ -1407,20 +1930,59 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                     <>
                       <div className="portal-row-main">
                         <div className="portal-row-head">
+                          <button
+                            type="button"
+                            className="iq-collapse-btn"
+                            onClick={() =>
+                              setCollapsedReqIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(r.id)) next.delete(r.id);
+                                else next.add(r.id);
+                                return next;
+                              })
+                            }
+                            aria-expanded={!isCollapsed}
+                            aria-label={`Toggle details for ${r.title}`}
+                          >
+                            {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                          </button>
                           <strong>{r.title}</strong>
                           <span className={`portal-pill ${st}`}>
                             {renderStatusIcon(st)} {st}
                           </span>
                           {r.category && <span className="portal-tag">{r.category}</span>}
                         </div>
-                        {r.detail && <p className="portal-row-detail">{r.detail}</p>}
-                        <small className="portal-quote">
-                          {st === "missing"
-                            ? "Source: Not specified (To be confirmed)"
-                            : r.evidence
-                              ? `Source quote: \u201C${r.evidence}\u201D`
-                              : "Source: Manually entered"}
-                        </small>
+
+                        {!isCollapsed && (
+                          <div className="iq-req-body">
+                            {r.detail && <p className="portal-row-detail">{r.detail}</p>}
+                            <div className="iq-evidence-toggle-row">
+                              <button
+                                type="button"
+                                className="iq-chip-btn ghost"
+                                onClick={() =>
+                                  setOpenEvidenceIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(r.id)) next.delete(r.id);
+                                    else next.add(r.id);
+                                    return next;
+                                  })
+                                }
+                              >
+                                {showEvidence ? "Hide quote" : "Show quote"}
+                              </button>
+                            </div>
+                            {showEvidence && (
+                              <small className="portal-quote iq-evidence-drawer">
+                                {st === "missing"
+                                  ? "Source: Not specified (To be confirmed)"
+                                  : r.evidence
+                                    ? `Source quote: \u201C${r.evidence}\u201D`
+                                    : "Source: Manually entered"}
+                              </small>
+                            )}
+                          </div>
+                        )}
                       </div>
                       {canEdit && (
                         <div className="portal-row-actions">
@@ -1454,9 +2016,11 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               );
             })
           )}
-        </section>
+          </section>
+        )}
 
         {/* 3. Brief & Deliverables */}
+        {activeTab === "deliverables" && (
         <div className="portal-two-col" id="pd-brief">
           <section className="portal-card">
             <div className="portal-card-head">
@@ -1705,11 +2269,14 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
             )}
           </section>
         </div>
+        )}
 
-        {/* 4. Questions & Client Answers */}
+        {/* 4. Decisions (Interactive Questions + Polls) */}
+        {activeTab === "decisions" && (
+        <div className="iq-decisions-stack">
         <section className="portal-card" id="pd-questions">
           <div className="portal-card-head">
-            <h2><CircleHelp size={18} /> Clarification Questions &amp; Answers</h2>
+            <h2><CircleHelp size={18} /> Interactive Decisions &amp; Questions</h2>
             {canEdit && (
               <button
                 type="button"
@@ -1764,8 +2331,14 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
             sortedQuestions.map((q, idx) => {
               const prio = normalizePriority(q.priority);
               const ans = draft.answers?.[q.id] ?? "";
+              const ctrl = draft.controls?.[q.id] || {
+                type: suggestedTypes[q.id] || "text",
+                options: [],
+                required: false,
+              };
+              const isAnswered = String(ans).trim().length > 0;
               return (
-                <div className="portal-q-card" key={q.id}>
+                <div className={`portal-q-card ${isAnswered ? "is-answered" : ""}`} key={q.id}>
                   {editingQId === q.id && canEdit ? (
                     <div className="portal-inline-form full">
                       <textarea
@@ -1815,6 +2388,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                         <div className="portal-row-head">
                           <span className="portal-q-num">{idx + 1}.</span>
                           <span className={`portal-prio ${prio}`}>{prio}</span>
+                          {ctrl.required && <span className="iq-required-pill">REQUIRED</span>}
                           <strong>{q.question}</strong>
                         </div>
                         {canEdit && (
@@ -1841,32 +2415,49 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                           </div>
                         )}
                       </div>
-                      <label className="portal-answer-box">
-                        <span>ANSWER</span>
-                        {canEdit ? (
-                          <textarea
-                            rows={2}
-                            value={ans}
-                            placeholder="Write the client's answer or decision here..."
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              applyDraftChange((next) => {
-                                if (!next.answers) next.answers = {};
-                                if (val.length > 0) {
-                                  next.answers[q.id] = val;
-                                } else {
-                                  delete next.answers[q.id];
-                                }
-                                return next;
-                              });
-                            }}
-                          />
-                        ) : (
-                          <p className="portal-readonly-text">
-                            {ans || "Not answered yet."}
-                          </p>
-                        )}
-                      </label>
+
+                      <div className="portal-answer-box">
+                        <InteractiveQuestionRenderer
+                          question={q}
+                          control={ctrl}
+                          suggestedType={suggestedTypes[q.id]}
+                          answer={ans}
+                          references={draft.references || []}
+                          projectId={project.id}
+                          token={token}
+                          revision={project.revision}
+                          role={project.role}
+                          canEdit={canEdit}
+                          onFocusField={() => {
+                            activeFieldRef.current = q.id;
+                          }}
+                          onControlChange={(nextCtrl) => {
+                            applyDraftChange((next) => {
+                              if (!next.controls) next.controls = {};
+                              next.controls[q.id] = nextCtrl;
+                              return next;
+                            });
+                          }}
+                          onAnswerChange={(val) => {
+                            applyDraftChange((next) => {
+                              if (!next.answers) next.answers = {};
+                              if (!next.controls) next.controls = {};
+                              if (!next.controls[q.id] && ctrl.type && ctrl.type !== "text") {
+                                next.controls[q.id] = ctrl;
+                              }
+                              if (String(val ?? "").length > 0) {
+                                next.answers[q.id] = String(val);
+                              } else {
+                                delete next.answers[q.id];
+                              }
+                              return next;
+                            });
+                          }}
+                          onUploadedImageForQuestion={(updatedProj, refId) =>
+                            handleUploadedProject(updatedProj, q.id, refId)
+                          }
+                        />
+                      </div>
                     </>
                   )}
                 </div>
@@ -1875,9 +2466,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
           )}
         </section>
 
-        {/* 5. Design Polls & References */}
-        <div className="portal-two-col" id="pd-design">
-          <section className="portal-card">
+        <section className="portal-card">
             <div className="portal-card-head">
               <h2><Sparkles size={18} /> Design Preference Polls</h2>
               {canEdit && (
@@ -1989,161 +2578,151 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                 </div>
               ))
             )}
-          </section>
-
-          <section className="portal-card">
-            <div className="portal-card-head">
-              <h2><Palette size={18} /> References, Colours &amp; Fonts</h2>
-              {canEdit && (
-                <button
-                  type="button"
-                  className="portal-btn secondary small"
-                  disabled={(draft.references?.length || 0) >= 50}
-                  title={(draft.references?.length || 0) >= 50 ? "Maximum of 50 references reached" : undefined}
-                  onClick={() => {
-                    setIsAddingRef(true);
-                    setRefFormError("");
-                  }}
-                >
-                  <Plus size={13} /> Add reference
-                </button>
-              )}
-            </div>
-
-            {isAddingRef && canEdit && (
-              <div className="portal-inline-form">
-                <div className="portal-inline-grid two">
-                  <select
-                    value={newRef.kind}
-                    onChange={(e) => {
-                      const kind = e.target.value;
-                      setNewRef({
-                        kind,
-                        label: "",
-                        value: kind === "color" ? "#116466" : "",
-                      });
-                      setRefFormError("");
-                    }}
-                  >
-                    <option value="website">Website link</option>
-                    <option value="image">Image link</option>
-                    <option value="color">Colour (hex)</option>
-                    <option value="font">Font</option>
-                  </select>
-                  <input
-                    type="text"
-                    maxLength={160}
-                    value={newRef.label}
-                    onChange={(e) => setNewRef((p) => ({ ...p, label: e.target.value }))}
-                    placeholder="Label (e.g. Primary colour)"
-                  />
-                </div>
-                {newRef.kind === "color" ? (
-                  <div className="portal-color-row">
-                    <input
-                      type="color"
-                      value={isValidHexColor(newRef.value) ? newRef.value : "#116466"}
-                      onChange={(e) => setNewRef((p) => ({ ...p, value: e.target.value.toUpperCase() }))}
-                      aria-label="Pick colour"
-                    />
-                    <input
-                      type="text"
-                      value={newRef.value}
-                      onChange={(e) => setNewRef((p) => ({ ...p, value: e.target.value }))}
-                      placeholder="#185C45"
-                    />
-                  </div>
-                ) : (
-                  <input
-                    type="text"
-                    maxLength={2000}
-                    value={newRef.value}
-                    onChange={(e) => setNewRef((p) => ({ ...p, value: e.target.value }))}
-                    placeholder={
-                      newRef.kind === "font"
-                        ? "Font name (e.g. Space Grotesk)"
-                        : "https://example.com"
-                    }
-                  />
-                )}
-                {refFormError && <small className="portal-inline-err">{refFormError}</small>}
-                <div className="portal-inline-actions">
-                  <button type="button" className="portal-btn primary small" onClick={handleAddReference}>
-                    <Check size={13} /> Save
-                  </button>
-                  <button
-                    type="button"
-                    className="portal-btn ghost small"
-                    onClick={() => {
-                      setIsAddingRef(false);
-                      setRefFormError("");
-                    }}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {(!draft.references || draft.references.length === 0) ? (
-              <p className="portal-empty">No website, image, colour, or font references yet.</p>
-            ) : (
-              draft.references.map((ref) => {
-                const isLink = ref.kind === "website" || ref.kind === "image";
-                const safeLink = isLink && isSafeHttpUrl(ref.value);
-                const validHex = ref.kind === "color" && isValidHexColor(ref.value);
-
-                return (
-                  <div className="portal-ref-row" key={ref.id}>
-                    <div className="portal-ref-icon">
-                      {ref.kind === "website" && <Globe size={15} />}
-                      {ref.kind === "image" && <Image size={15} />}
-                      {ref.kind === "font" && <Type size={15} />}
-                      {ref.kind === "color" && (
-                        <span
-                          className="portal-swatch"
-                          style={{ background: validHex ? ref.value : "transparent" }}
-                        />
-                      )}
-                    </div>
-                    <div className="portal-ref-main">
-                      <strong>{ref.label}</strong>
-                      {safeLink ? (
-                        <a
-                          href={ref.value}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          referrerPolicy="no-referrer"
-                        >
-                          {ref.value} <ExternalLink size={11} />
-                        </a>
-                      ) : (
-                        <span className="portal-ref-val">{ref.value}</span>
-                      )}
-                    </div>
-                    <span className="portal-tag">{ref.kind}</span>
-                    {canEdit && (
-                      <button
-                        type="button"
-                        className="portal-icon-close danger"
-                        onClick={() =>
-                          applyDraftChange((next) => {
-                            next.references = next.references.filter((x) => x.id !== ref.id);
-                            return next;
-                          })
-                        }
-                        aria-label="Delete reference"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </section>
+        </section>
         </div>
+        )}
+
+        {/* 5. Inspiration Board */}
+        {activeTab === "inspiration" && (
+          <section className="portal-card" id="pd-design">
+            <div className="portal-card-head">
+              <h2><Palette size={18} /> Inspiration Board</h2>
+            </div>
+            <ReferenceUploader
+              projectId={project.id}
+              token={token}
+              revision={project.revision}
+              references={draft.references || []}
+              canEdit={canEdit}
+              onUploadedProject={(updatedProj) => handleUploadedProject(updatedProj)}
+              onAddReference={handleAddBoardReference}
+              onRemoveReference={handleRemoveBoardReference}
+            />
+          </section>
+        )}
+
+        {/* 6. History & Approval */}
+        {activeTab === "history" && (
+          <section className="portal-card" id="pd-history">
+            <RevisionHistoryPanel
+              projectId={project.id}
+              token={token}
+              currentRevision={project.revision}
+              role={project.role}
+              canEdit={canEdit}
+              locked={project.locked}
+              hasUnsavedChanges={saveState === "dirty" || saveState === "error"}
+              onRestoredProject={(restoredProj, restoredRev) => {
+                syncServerProject(restoredProj, true);
+                pushToast(`Restored Revision ${restoredRev} as Revision ${restoredProj.revision}.`, "ok");
+                drainActivity(false).catch(() => {});
+              }}
+            />
+          </section>
+        )}
       </div>
+
+      {/* Dedicated Print / PDF Export Layout */}
+      <section className="portal-print-report" aria-hidden="true">
+        <header className="print-head">
+          <h1>{draft.title}</h1>
+          <div className="print-meta">
+            <span>Revision {project.revision}</span>
+            <span>
+              Status: {project.locked ? "Locked & Mutually Approved" : "In Review"}
+            </span>
+            <span>
+              Developer: {project.developer_approved ? "Approved" : "Pending"} · Client:{" "}
+              {project.client_approved ? "Approved" : "Pending"}
+            </span>
+            {printSummaries.budget && <span>Budget: {printSummaries.budget}</span>}
+            {printSummaries.deliveryDeadline && (
+              <span>Target Launch: {printSummaries.deliveryDeadline}</span>
+            )}
+          </div>
+        </header>
+
+        <div className="print-block">
+          <h2>Original Client Request</h2>
+          <p>{draft.report.original_request || "No original request recorded."}</p>
+        </div>
+
+        <div className="print-block">
+          <h2>Requirements ({draft.report.requirements.length})</h2>
+          <ul>
+            {draft.report.requirements.map((r) => (
+              <li key={r.id}>
+                <strong>{r.title}</strong> [{r.status.toUpperCase()} · {r.category}]
+                {r.detail ? ` — ${r.detail}` : ""}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="print-block">
+          <h2>Project Brief</h2>
+          {draft.report.draft_brief.map((b, i) => (
+            <div key={i} className="print-kv">
+              <strong>{b.label}:</strong> {b.value || "To be confirmed"}
+            </div>
+          ))}
+        </div>
+
+        <div className="print-block">
+          <h2>Client Decisions &amp; Answers</h2>
+          {sortedQuestions.map((q, i) => (
+            <div key={q.id} className="print-kv">
+              <strong>
+                {i + 1}. {q.question}
+              </strong>
+              <div>
+                {formatAnswerForPrint(
+                  draft.answers?.[q.id] || "",
+                  draft.controls?.[q.id],
+                  draft.references || []
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {draft.polls?.length > 0 && (
+          <div className="print-block">
+            <h2>Design Poll Selections</h2>
+            <ul>
+              {draft.polls.map((p) => (
+                <li key={p.id}>
+                  <strong>{p.question}:</strong> {p.selected_option || "Pending"}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="print-block">
+          <h2>Deliverables ({stats.delDone}/{stats.delTotal})</h2>
+          <ul>
+            {draft.report.checklist.map((item) => (
+              <li key={item.id}>
+                [{item.checked ? "x" : " "}] {item.text}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        {draft.references?.length > 0 && (
+          <div className="print-block">
+            <h2>Design References</h2>
+            <ul>
+              {draft.references.map((ref) => (
+                <li key={ref.id}>
+                  <strong>{ref.label}</strong> ({ref.kind}): {ref.value}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
     </main>
   );
 }

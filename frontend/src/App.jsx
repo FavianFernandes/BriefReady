@@ -1,4 +1,4 @@
-﻿
+
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight, ArrowUpRight, Check, CheckCircle2, CircleHelp,
@@ -35,7 +35,7 @@ const LEFT_CHAIN = buildChainLinks([512, 54], [336, 314], 20);
 const RIGHT_CHAIN = buildChainLinks([512, 54], [830, 358], 28);
 
 const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/+$/, "");
-const EXTRACT_URL = "https://briefready-l2u8.onrender.com/api/extract";
+const EXTRACT_URL = `${API_URL}/api/extract`;
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 const ALLOWED_UPLOAD_EXTS = new Set(["txt", "docx", "pdf", "png", "jpg", "jpeg"]);
 const ACCEPT_ATTR = ".txt,.docx,.pdf,.png,.jpg,.jpeg";
@@ -78,6 +78,7 @@ function App() {
   const [extractWarnings, setExtractWarnings] = useState([]);
   const [uploadedFileMeta, setUploadedFileMeta] = useState(null);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [pendingInspirationImages, setPendingInspirationImages] = useState([]);
   const [activePage, setActivePage] = useState(() => {
     if (parseProjectRoute()) return "project";
     const h = window.location.hash.replace(/^#/, "");
@@ -1244,6 +1245,7 @@ function App() {
         <ScopeStudio
           report={result}
           onReportChange={setResult}
+          onInspirationImagesChange={setPendingInspirationImages}
           onOpenShareModal={(latestReport) => {
             setResult(latestReport);
             setShowGenerateModal(true);
@@ -1253,9 +1255,13 @@ function App() {
         {showGenerateModal && (
           <GenerateDashboardModal
             result={result}
+            polls={result.polls || []}
+            references={result.references || []}
+            answers={result.answers || {}}
             originalRequestText={originalRequestText}
             visibleChecklist={getChecklistView(result).visible}
             projectTypeLabel={projectTypeLabel}
+            pendingImages={pendingInspirationImages}
             onClose={() => setShowGenerateModal(false)}
             onOpenLink={openProjectRoute}
           />
