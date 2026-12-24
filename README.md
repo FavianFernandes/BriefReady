@@ -1,4 +1,4 @@
-::: {align="center"}
+
 # BriefReady
 
 ### Turn unclear client conversations into clear, validated project scope.
@@ -352,7 +352,7 @@ Built for **CodeUnited India 2026**.
 
 ------------------------------------------------------------------------
 
-::: {align="center"}
+
 ### From scattered ideas to a shared project understanding.
 
 **BriefReady --- clarify first. Build with confidence.**
