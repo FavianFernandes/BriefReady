@@ -1,3 +1,6 @@
+import InteractiveQuestionRenderer from "./interactive/InteractiveQuestionRenderer";
+import {getCachedSuggestionsForBatch} from "./interactive/questionSuggestCache";
+import "./ProjectDashboard.css";
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
   AlertTriangle,
@@ -192,7 +195,34 @@ export default function ScopeStudio({
   // Selection, filters, collapsible cards, evidence drawer & inline editors
   const [editingTitle, setEditingTitle] = useState(false);
   const titleBeforeEditRef = useRef(initialData.title);
-  const answerBeforeEditRef = useRef({});
+  const [suggestions,setSuggestions]=useState({});
+  const promptBatch=JSON.stringify(questions.map(({id,text})=>({id,question:text})));
+  useEffect(()=>{
+    let cancelled=false;
+    const t=setTimeout(()=>{
+      getCachedSuggestionsForBatch(JSON.parse(promptBatch)).then(v=>{if(!cancelled)setSuggestions(v)}).catch(()=>{});
+    },300);
+    return ()=>{cancelled=true;clearTimeout(t)};
+  },[promptBatch]);
+
+  function questionInput(q,developer){
+    const suggestion=suggestions[q.id];
+    const ctrl=q.control || {type:!q.answer&&suggestion&&!suggestion.needs_options?suggestion.type:"text",options:[],required:false};
+    function update(control,answer){
+      markDirty();
+      setQuestions(prev=>prev.map(x=>x.id===q.id?{...x,control,answer}:x));
+    }
+    return <div className="ss-interactive">
+      <InteractiveQuestionRenderer control={ctrl} suggestedType={suggestion?.type}
+        references={references} answer={q.answer} role={developer?"developer":"client"} canEdit
+        onAnswerChange={value=>update(ctrl,value)}
+        onControlChange={next=>{
+          const reset=next.type!==ctrl.type||JSON.stringify(next.options)!==JSON.stringify(ctrl.options);
+          if(reset&&q.answer&&!confirm("Clear the draft answer and change the response options?"))return;
+          update(next,reset?"":q.answer)
+        }}/>
+    </div>
+  }
   const [selectedReqId, setSelectedReqId] = useState(() => {
     const conflict = initialData.requirements.find((r) => r.contradictionWith);
     return conflict?.id || initialData.requirements[0]?.id || null;
@@ -906,7 +936,7 @@ export default function ScopeStudio({
               </span>
             </div>
 
-            <span className="ss-rev-badge">{bothApproved ? 'LOCKED' : 'DRAFT'}</span>
+            <span className="ss-rev-badge">{bothApproved ? 'PREVIEW' : report.manual?'MANUAL DRAFT':'DRAFT'}</span>
 
             <div className="ss-title-wrap">
               {editingTitle ? (
@@ -2007,19 +2037,8 @@ export default function ScopeStudio({
                         </div>
                       </div>
 
+                      {questionInput(q,true)}
                       <div className="ss-row-wrap">
-                        <input
-                          type="text"
-                          className="ss-input"
-                          style={{ flex: '1 1 200px', fontSize: '0.78rem' }}
-                          value={q.answer}
-                          onChange={(e) => {
-                            markDirty();
-                            const val = e.target.value;
-                            setQuestions((prev) => prev.map((x) => (x.id === q.id ? { ...x, answer: val } : x)));
-                          }}
-                          placeholder="Client answer appears here (or type draft)..."
-                        />
                         <button
                           type="button"
                           onClick={() => convertQuestionToPoll(q)}
@@ -2347,26 +2366,7 @@ export default function ScopeStudio({
               questions.map((q) => (
                 <div key={q.id} className="ss-client-q">
                   <p style={{ margin: 0, fontSize: '0.9rem', fontWeight: 500, color: 'var(--ss-ink)' }}>{q.text}</p>
-                  <input
-                    type="text"
-                    className="ss-input"
-                    value={q.answer}
-                    onFocus={() => {
-                      answerBeforeEditRef.current[q.id] = q.answer;
-                    }}
-                    onChange={(e) => {
-                      markDirty();
-                      const val = e.target.value;
-                      setQuestions((prev) => prev.map((x) => (x.id === q.id ? { ...x, answer: val } : x)));
-                    }}
-                    onBlur={() => {
-                      const prev = answerBeforeEditRef.current[q.id] ?? '';
-                      if (q.answer.trim() && q.answer.trim() !== prev.trim()) {
-                        logActivity('CLIENT', `Answered: "${q.text.slice(0, 42)}"`);
-                      }
-                    }}
-                    placeholder="Type your answer here..."
-                  />
+                  {questionInput(q,false)}
                 </div>
               ))
             )}

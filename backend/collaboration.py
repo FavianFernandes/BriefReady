@@ -27,10 +27,12 @@ from portal import (
     changed_sections,
 )
 
+import activity
 router = APIRouter(prefix="/api/projects/{project_id}", tags=["Collaboration"])
 auth = Depends(require_token)
 limit = 4 * 1024**2
 slots = BoundedSemaphore(2)
+
 
 
 def prepare(data):
@@ -222,6 +224,11 @@ def restore(project_id: UUID, revision: int, data: RevisionRequest, token: str =
             raise HTTPException(
                 409, "This revision is available for review only."
             ) from None
+        current=ProjectContent.model_validate(row["content"]).model_dump(mode="json")
+        left,right=activity.fields(current),activity.fields(content)
+        left.update(current["answers"])
+        right.update(content["answers"])
+        activity.reserved(conn,row,role,None,[k for k in left.keys()|right.keys() if left.get(k)!=right.get(k)])
         assets = referenced_images(content)
         if assets and conn.execute(
             "SELECT count(*) AS n FROM br_workspace.images WHERE project_id=%s AND id=ANY(%s)",
@@ -242,11 +249,11 @@ def restore(project_id: UUID, revision: int, data: RevisionRequest, token: str =
 class Visit(StrictModel):
     session_id: UUID
     name: str = Field(min_length=1, max_length=48)
-    field: str | None = Field(None, min_length=1, max_length=100)
+    field: str | None = Field(None, min_length=1, max_length=140)
 
 
 @router.post("/presence")
-def heartbeat(project_id: UUID, data: Visit, token: str = auth):
+def heartbeat(project_id: UUID, data: Visit, response: Response, token: str = auth):
     with db_transaction() as conn:
         row, role = get_project_row(conn, project_id, token, True)
         conn.execute(
@@ -254,7 +261,9 @@ def heartbeat(project_id: UUID, data: Visit, token: str = auth):
             (project_id,),
         )
         field=data.field if can_edit(row,role) else None
-        if field and field not in {q["id"] for q in row["content"]["report"]["questions"]}:
+        keys={q["id"] for q in row["content"]["report"]["questions"]}
+        keys.update(k for k in activity.fields(row["content"]) if role=="developer" or k.startswith("poll:"))
+        if field and field not in keys:
             field=None
         # The project row lock serialises claims and content updates.
         if field and conn.execute("""SELECT 1 FROM br_workspace.presence p
@@ -264,6 +273,11 @@ def heartbeat(project_id: UUID, data: Visit, token: str = auth):
                WHERE l.id=p.link_id AND l.revoked_at IS NULL AND l.expires_at>NOW()))""",
             (project_id,field,data.session_id,role,row.get("link_id"))).fetchone():
             field=None
+        prev=conn.execute("SELECT name,field,link_id FROM br_workspace.presence WHERE project_id=%s AND role=%s AND session_id=%s",(project_id,role,data.session_id)).fetchone()
+        if prev and prev["link_id"]!=row.get("link_id"):
+            raise HTTPException(409,"Choose a new session.")
+        if not prev or (prev["name"],prev["field"])!=(data.name,field):
+            response.headers["X-Room-Changed"]="1"
         conn.execute(
             """INSERT INTO br_workspace.presence(project_id,role,session_id,name,field,seen,link_id)
             VALUES (%s,%s,%s,%s,%s,NOW(),%s)
@@ -279,18 +293,21 @@ def heartbeat(project_id: UUID, data: Visit, token: str = auth):
         )
         people = conn.execute(
             """SELECT role,session_id,name,field FROM br_workspace.presence
-             WHERE project_id=%s ORDER BY seen DESC LIMIT 51""",
+             WHERE project_id=%s AND (role='developer' OR EXISTS(
+             SELECT 1 FROM br_workspace.links l WHERE l.id=link_id AND l.revoked_at IS NULL
+             AND l.expires_at>now())) ORDER BY seen DESC LIMIT 51""",
             (project_id,),
         ).fetchall()
         if len(people) > 50:
             raise HTTPException(429, "Room full.")
         for person in people:
+            person["public_id"]=uuid5(project_id,str(person["session_id"]))
             if person["role"]!=role or person["session_id"]!=data.session_id:
                 person["session_id"]=uuid5(project_id, str(person["session_id"]))
             if not can_edit(row, person["role"]):
                 person["field"] = None
         return dict(
-            people=people,
+            people=people,reader=activity.actor.get(),
             revision=row["revision"],
             locked=row["locked"],
             can_edit=can_edit(row, role),
@@ -298,7 +315,17 @@ def heartbeat(project_id: UUID, data: Visit, token: str = auth):
         )
 
 
+def personal(conn,pid,reader,count=False):
+    select = "count(*) AS n" if count else "id,actor,person,action,revision,changes,delta,created_at"
+    rows=conn.execute(f"""SELECT {select} FROM briefready_activity
+        WHERE project_id=%s AND author_id IS DISTINCT FROM %s AND id>coalesce(
+        (SELECT event FROM br_workspace.read_by WHERE project_id=%s AND reader=%s),0)"""
+        + ("" if count else " ORDER BY id LIMIT 50"), (pid,reader,pid,reader)).fetchall()
+    return rows[0]["n"] if count else rows
+
 def unread(conn, pid, role):
+    if reader:=activity.actor.get():
+        return personal(conn,pid,reader,True)
     return conn.execute(
         """SELECT count(*) AS n FROM briefready_activity WHERE project_id=%s AND actor<>%s
        AND id>coalesce((SELECT cursor_id FROM br_workspace.receipts WHERE project_id=%s AND role=%s),0)""",
@@ -310,6 +337,8 @@ def unread(conn, pid, role):
 def inbox(project_id: UUID, token: str = auth):
     with db_transaction() as conn:
         _, role = get_project_row(conn, project_id, token)
+        if reader:=activity.actor.get():
+            return personal(conn,project_id,reader)
         return conn.execute(
             """SELECT id,actor,action,revision,changes,created_at FROM briefready_activity
             WHERE project_id=%s AND actor<>%s AND id>coalesce((SELECT cursor_id FROM br_workspace.receipts
@@ -326,6 +355,14 @@ class Receipt(StrictModel):
 def mark_read(project_id: UUID, data: Receipt, token: str = auth):
     with db_transaction() as conn:
         _, role = get_project_row(conn, project_id, token)
+        if reader:=activity.actor.get():
+            if not conn.execute("""INSERT INTO br_workspace.read_by AS r
+                SELECT project_id,%s,id FROM briefready_activity WHERE project_id=%s AND id=%s
+                AND author_id IS DISTINCT FROM %s
+                ON CONFLICT(project_id,reader) DO UPDATE SET event=greatest(r.event,excluded.event)
+                RETURNING event""",(reader,project_id,data.through,reader)).fetchone():
+                raise HTTPException(422,"Unknown notification.")
+            return {"unread":unread(conn,project_id,role)}
         if not conn.execute(
             """INSERT INTO br_workspace.receipts AS r
           SELECT project_id,%s,id FROM briefready_activity WHERE project_id=%s AND id=%s AND actor<>%s

@@ -173,7 +173,8 @@ export default function InteractiveQuestionRenderer({
         />
       )}
 
-      {effectiveType === "image_reference" && (
+      {effectiveType === "image_reference" && !projectId&&<p>Private image upload is available in the generated portal.</p>}
+      {effectiveType === "image_reference" && projectId&& (
         <div className="iq-image-ref-answer" onFocus={onFocusField}>
           {canEdit && (
             <div className="iq-image-ref-upload-bar">

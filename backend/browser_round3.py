@@ -53,6 +53,10 @@ with sync_playwright() as p:
         a.wait_for_timeout(500)
         assert "[EMAIL]" in a.locator("body").inner_text()
         print("PASS privacy")
+        a.get_by_role("tab",name="Client View").click()
+        a.locator(".ss-interactive .iq-budget-box").wait_for()
+        a.get_by_role("tab",name="Studio",exact=True).click()
+        print("PASS interactive client preview")
         a.locator("button").filter(has_text="Generate & Share").first.click()
         with a.expect_response(
             lambda res: res.request.method == "POST" and res.url.endswith("/projects")

@@ -16,7 +16,8 @@ API](https://img.shields.io/badge/Backend-API-16A34A?style=for-the-badge)](https
 Docs](https://img.shields.io/badge/API-Documentation-7C3AED?style=for-the-badge)](https://briefready-l2u8.onrender.com/docs)
 
 **Built by Team Face_Galaxy · CodeUnited India 2026**
-:::
+
+[Install and verify version 0.4.0](LIVE.md) · [Round 3 demo and API](ROUND3.md) · [Frontend QA](KUSHAL.md)
 
 ------------------------------------------------------------------------
 
@@ -86,17 +87,11 @@ flowchart TD
 
 ### 1. Multi-format project intake
 
-Bring project context together from: - Direct text descriptions - PDF
-documents - DOCX documents - Screenshots and images, with OCR-based text
-extraction
+Paste an original request or extract text from up to five TXT, DOCX, PDF, PNG, JPEG, CSV or XLSX files. Inspect OCR results, review sensitive information and choose AI analysis or a manual start.
 
 ### 2. AI-powered requirement analysis
 
-BriefReady uses a multi-stage analysis pipeline to: - Extract and
-organise requirements - Identify unclear, incomplete, or conflicting
-information - Connect extracted requirements to supporting source
-evidence - Check requirement coverage and highlight information that
-still needs confirmation
+A first pass extracts stated requirements. A review pass checks ambiguity, omissions and contradictions. The backend verifies quotes against the reviewed request. The developer can correct the report before sharing.
 
 ### 3. Evidence-backed requirement classification
 
@@ -153,17 +148,11 @@ images.
 
 Generating a project creates a workspace with separate client and
 developer access. Project information and collaboration state are
-persisted using PostgreSQL, with autosave, activity polling, presence
-heartbeats, and notifications supporting the shared workflow.
+persisted using PostgreSQL. The workspace shows named participants, active fields, change history, discussions and private files. Authenticated WebSocket signals prompt fresh reads, with polling as a fallback.
 
 ### 8. Revision-aware approvals
 
-BriefReady supports: - Revision history and comparison - Restore and
-conflict-recovery flows - Required-decision validation -
-Revision-specific client and developer approvals - Scope locking when
-both parties approve the same revision
-
-------------------------------------------------------------------------
+Developers can restore an earlier version into a new revision, inspect differences and select client representatives. The API checks readiness before collecting approvals. Both sides approve the same revision to lock it.
 
 ## System Architecture
 
@@ -260,36 +249,13 @@ BriefReady is deployed as two connected services:
                                                   check](https://briefready-l2u8.onrender.com/health)
   -------------------------------------------------------------------------------------------------------
 
-The frontend and backend are maintained in separate branches:
+Deploy both services from the same merged commit on `main`. Render runs `backend/` and Vercel builds `frontend/`. Follow [the release guide](LIVE.md) for the database upgrade and deployment verification.
 
--   **Backend:** `main` --- backend application in `backend/`
--   **Frontend:** `frontend/scope-studio` --- frontend application in
-    `frontend/`
+## Project structure
 
-------------------------------------------------------------------------
-
-## Project Structure
-
-``` text
-BriefReady/
-├── backend/                         # FastAPI backend (main branch)
-│   ├── ...                          # API, analysis, validation and persistence
-│
-└── frontend/                        # React frontend (frontend/scope-studio branch)
-    ├── src/
-    │   ├── App.jsx
-    │   ├── ScopeStudio.jsx
-    │   ├── ProjectDashboard.jsx
-    │   ├── GenerateDashboardModal.jsx
-    │   ├── portalApi.js
-    │   ├── workspace.mjs
-    │   ├── scopeStudioUtils.js
-    │   └── components/
-    │       └── interactive/         # 13 interactive response components
-    └── vercel.json
-```
-
-------------------------------------------------------------------------
+- `backend/` holds FastAPI routes, analysis, access controls, migrations, review logic, exports and tests.
+- `frontend/src/components/` holds Scope Studio, the shared dashboard, interactive controls, team features and execution handoff.
+- `frontend/src/services/` holds the API clients and live connection.
 
 ## What Makes BriefReady Different?
 
@@ -321,21 +287,11 @@ on the final scope.
 
 ------------------------------------------------------------------------
 
-## Roadmap
+## Round 3 walkthrough
 
-Our next development priorities focus on three improvements:
-
-1.  **Privacy-first security and client data protection** --- stronger
-    project isolation, revocable and expiring access, project deletion,
-    and user-reviewed redaction before external AI processing.
-2.  **Closed-loop requirement reconciliation** --- connect client
-    answers to affected requirements and proposed revisions, with
-    developer review.
-3.  **Scope intelligence and validated handoff** --- surface change
-    impacts, readiness blockers, and a revision-specific handoff of the
-    approved scope.
-
-------------------------------------------------------------------------
+1. **Privacy and data control.** Review detected sensitive text before sending it to Groq. Issue short-lived project links, revoke them, rotate developer access or erase a project.
+2. **Decision review.** Save a client answer, inspect the suggested revision against its source and review warnings. Accept, reassign or decline it with a traceable decision.
+3. **Execution readiness.** Inspect affected tasks and dependencies, add acceptance criteria and resolve blockers. Approve the revision and share a read-only snapshot or Excel workbook.
 
 ## Team Face_Galaxy
 
@@ -360,4 +316,5 @@ Built for **CodeUnited India 2026**.
 [Live Application](https://briefready-murex-nine.vercel.app) · [GitHub
 Repository](https://github.com/FavianFernandes/BriefReady) · [Backend
 API](https://briefready-l2u8.onrender.com/docs)
-:::
+
+[Install and verify version 0.4.0](LIVE.md) · [Round 3 demo and API](ROUND3.md) · [Frontend QA](KUSHAL.md)

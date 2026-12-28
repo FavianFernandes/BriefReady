@@ -10,7 +10,9 @@ import {
 import SolarinSphere from "./components/SolarinSphere";
 import meetingIllustration from "./assets/client-dev-meeting.png";
 import GenerateDashboardModal from "./components/GenerateDashboardModal";
-import ProjectDashboard from "./components/ProjectDashboard";
+import { Accounts } from "./components/Team";
+import { lazy, Suspense } from "react";
+const ProjectDashboard = lazy(()=>import("./components/ProjectDashboard"));
 import { parseProjectRoute } from "./services/portalApi";
 import "./App.css";
 import ScopeStudio from './components/ScopeStudio';
@@ -377,93 +379,40 @@ function App() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
-  const handleFileExtract = async (file) => {
-    if (!file || extracting || loading) return;
-
-    const ext = file.name.split(".").pop()?.toLowerCase() || "";
-    if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
-      setExtractError(
-        `Unsupported file type (.${ext || "unknown"}). Please upload TXT, XLSX, CSV, DOCX, PDF, PNG, JPG, or JPEG.`
-      );
-      return;
-    }
-
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setExtractError(
-        `File is too large (${formatFileSize(file.size)}). Maximum allowed size is 5 MB.`
-      );
-      return;
-    }
-
-    setExtracting(true);
+  const handleFileExtract = async (selection) => {
+    const files=Array.from(selection||[]);
+    if(!files.length||extracting||loading)return;
     setExtractError("");
-    setExtractWarnings([]);
-    setError("");
-    setUploadedFileMeta({
-      name: file.name,
-      size: file.size,
-      format: ext.toUpperCase(),
-    });
-
-    try {
-      const formData = new FormData();
-      formData.append("file", file);
-
-      let response;
-      try {
-        response = await fetch(EXTRACT_URL, {
-          method: "POST",
-          body: formData,
-        });
-      } catch {
-        throw new Error(
-          "Unable to reach the file extraction service. Please check your connection and try again."
-        );
-      }
-
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        const detail =
-          typeof data.detail === "string"
-            ? data.detail
-            : Array.isArray(data.detail)
-              ? data.detail.map((item) => item.msg).filter(Boolean).join(" ")
-              : "";
-        throw new Error(
-          detail || `File extraction failed (HTTP ${response.status}). Please try again.`
-        );
-      }
-
-      const extractedText = typeof data.text === "string" ? data.text : "";
-      const warnings = Array.isArray(data.warnings)
-        ? data.warnings.filter(Boolean).map(String)
-        : [];
-
-      setRequest(extractedText);
-      setUploadedFileMeta({
-        name: file.name,
-        size: file.size,
-        format: String(data.format || ext).toUpperCase(),
-      });
-      setExtractWarnings(warnings);
-      setTimeout(() => inputRef.current?.focus(), 60);
-    } catch (err) {
-      setExtractError(
-        err.message || "Something went wrong while extracting text from the file."
-      );
-      setUploadedFileMeta(null);
-    } finally {
-      setExtracting(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+    if(fileInputRef.current)fileInputRef.current.value="";
+    if(files.length>5 || files.some(f=>f.size>MAX_UPLOAD_BYTES||!ALLOWED_UPLOAD_EXTS.has(f.name.split(".").pop().toLowerCase()))){
+      setExtractError("Choose up to 5 supported files, at most 5 MB each.");return;
     }
+    if(request.trim()&&!confirm("Replace the current message with the extracted text?"))return;
+    setExtracting(true);setError("");
+    try{
+      const parts=[],warnings=[];
+      for(const [i,file] of files.entries()){
+        const body=new FormData();body.append("file",file);
+        const res=await fetch(EXTRACT_URL,{method:"POST",body});
+        const data=await res.json().catch(()=>({}));
+        if(!res.ok||!data.text)throw Error(file.name+" · "+(typeof data.detail==="string"?data.detail:"Could not extract this file."));
+        const prefix=files.length>1?"[Document "+(i+1)+"]\n":"";
+        parts.push(prefix+data.text);
+        for(const w of data.warnings||[])warnings.push(file.name+" · "+w);
+        if(parts.join("\n\n").length>12000)throw Error("Combined text exceeds 12,000 characters. Choose shorter excerpts.");
+      }
+      setRequest(parts.join("\n\n"));
+      setExtractWarnings(warnings);
+      setUploadedFileMeta({name:files.map(f=>f.name).join(", "),size:files.reduce((n,f)=>n+f.size,0),format:files.length>1?files.length+" files":files[0].name.split(".").pop().toUpperCase()});
+      setTimeout(()=>inputRef.current?.focus(),60);
+    }catch(err){setExtractError(err.message)}finally{setExtracting(false)}
   };
 
   const handleDrop = (e) => {
     e.preventDefault();
     e.stopPropagation();
     setIsDragOver(false);
-    const file = e.dataTransfer?.files?.[0];
+    const file = e.dataTransfer?.files;
     if (file) handleFileExtract(file);
   };
 
@@ -1238,12 +1187,14 @@ function App() {
 
   if (activePage === "project" && projectRoute) {
     return (
+      <Suspense fallback={<main className="br3" role="status">Opening your workspace…</main>}>
       <ProjectDashboard
         key={projectRoute.projectId+projectRoute.token}
         projectId={projectRoute.projectId}
         token={projectRoute.token}
         onBackHome={goHome}
       />
+      </Suspense>
     );
   }
 
@@ -1587,6 +1538,7 @@ function App() {
       <section className="workspace-section" id="workspace">
         <div className="workspace-inner">
           <div className="workspace-intro">
+            <Accounts open={(projectId,token)=>{setProjectRoute({projectId,token});setActivePage("project");window.scrollTo(0,0)}}/>
             <div className="section-kicker">01 · YOUR PROJECT STARTS HERE</div>
             <h2>Make the first conversation count.</h2>
             <p>Paste the client&apos;s original message. BriefReady will organise the information into requirements, a draft brief, a deliverables checklist and questions that need answers.</p>
@@ -1613,13 +1565,13 @@ function App() {
               </div>
 
               <input
-                ref={fileInputRef}
+                ref={fileInputRef} multiple
                 type="file"
                 accept={ACCEPT_ATTR}
                 className="upload-hidden-input"
                 disabled={extracting || loading}
                 onChange={(e) => {
-                  const file = e.target.files?.[0];
+                  const file = e.target.files;
                   if (file) handleFileExtract(file);
                 }}
               />
@@ -1656,7 +1608,7 @@ function App() {
                       <UploadCloud size={18} />
                     </span>
                     <div className="upload-copy">
-                      <strong>Drop a file here, or click to browse</strong>
+                      <strong>Drop up to five files or browse</strong>
                       <small>Extracts text into the message box below — does not auto-analyse.</small>
                     </div>
                   </>
@@ -1704,13 +1656,16 @@ function App() {
                 </div>
               )}
             </div>
-            {reviewText && <PrivacyReview text={reviewText} onSend={sendReviewed} onCancel={()=>setReviewText(null)}/>}
+            {reviewText && <PrivacyReview text={reviewText} onSend={sendReviewed} onManual={text=>{
+              setRequest(text);setReviewText(null);setError("");setSubmittedRequest(text);
+              setPendingInspirationImages([]);setResult({original_request:text,requirements:[],questions:[],draft_brief:[],checklist:[],manual:true});setShowStudio(true)
+            }} onCancel={()=>setReviewText(null)}/>}
             <label htmlFor="request-input">ORIGINAL CLIENT MESSAGE</label>
             <textarea
               ref={inputRef}
               id="request-input"
               value={request}
-              disabled={loading}
+              disabled={loading||extracting}
               onChange={e => {
                 setRequest(e.target.value);
                 if (error) setError("");
@@ -1722,7 +1677,7 @@ function App() {
               <span>{request.length.toLocaleString()} / 12,000 characters</span>
               <button
                 type="button"
-                disabled={loading}
+                disabled={loading||extracting}
                 onClick={() => {
                   setRequest(exampleRequest);
                   setError("");
@@ -1746,7 +1701,7 @@ function App() {
               type="button"
               className="analyse-button"
               onClick={analyse}
-              disabled={loading}
+              disabled={loading||extracting}
               aria-busy={loading}
             >
               {loading ? (

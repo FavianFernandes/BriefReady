@@ -306,6 +306,7 @@ export function normalizeIncomingReport(rawReport) {
       text: String(q?.text || q?.question || ''),
       priority: normalizePriority(q?.priority),
       reqId: String(q?.reqId ?? q?.requirement_id ?? ''),
+      control: src.controls?.[id],
       answer: String(rawAnswers[id] ?? q?.answer ?? ''),
     };
   });
@@ -433,7 +434,7 @@ export function buildReportPayload(state, baseReport) {
       priority: normalizePriority(q.priority),
       requirement_id: q.reqId || q.requirement_id || '',
     })),
-    controls: state.controls || base.controls || {},
+    controls: Object.fromEntries(state.questions.filter(q=>q.control).map(q=>[q.id,q.control])),
     answers,
     polls: state.polls.slice(0, LIMITS.POLLS_MAX).map((p) => {
       const opts = p.options.slice(0, LIMITS.POLL_OPTIONS_MAX);

@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
 import { API_URL } from "../services/portalApi";
 import "./Round3.css";
+import { Overview } from "./Visuals";
+import { memberHeaders } from "../services/member";
 
 async function call(path, token, body, method = body ? "POST" : "GET") {
   const res = await fetch(API_URL + path, {
     method,
     cache: "no-store",
     headers: {
+      ...memberHeaders(),
       Authorization: "Bearer " + token,
       ...(body ? { "Content-Type": "application/json" } : {}),
     },
@@ -81,6 +84,11 @@ function Sheet({ data, download }) {
             </p>
           ))}
       <h3>Approvals</h3>
+      {data.representatives?.map((s, i) => (
+        <p key={i}>
+          {s.label} · {s.name} · {new Date(s.at).toLocaleString()}
+        </p>
+      ))}
       {data.approvals.map((a) => (
         <p key={a.actor}>
           {a.actor} · {new Date(a.at).toLocaleString()}
@@ -148,6 +156,16 @@ function Decision({ item, requirements, submit, editable }) {
       <p>
         Response · <b>{item.display}</b>
       </p>
+      <div className="br-before">
+        <div>
+          <small>CURRENT · {r?.status || "NEW"}</small>
+          {r?.detail || "No linked scope"}
+        </div>
+        <div>
+          <small>PROPOSED · {item.proposed.status.toUpperCase()}</small>
+          {detail}
+        </div>
+      </div>
       {item.warnings.map((w) => (
         <p className="warn" key={w}>
           {w}
@@ -226,7 +244,7 @@ function Decision({ item, requirements, submit, editable }) {
   );
 }
 
-function Plan({ content, save, editable }) {
+function Plan({ content, save, editable, planFields }) {
   const { report } = content;
   const [plan, setPlan] = useState(() =>
     structuredClone(
@@ -241,7 +259,22 @@ function Plan({ content, save, editable }) {
     setPlan({ ...plan, [field]: next });
   }
   return (
-    <details>
+    <details
+      {...planFields}
+      data-plan-dirty={
+        JSON.stringify(tasks) !== JSON.stringify(report.checklist) ||
+        JSON.stringify(plan) !==
+          JSON.stringify(
+            content.execution || {
+              criteria: {},
+              deferred: {},
+              dependencies: {},
+            },
+          )
+          ? "true"
+          : undefined
+      }
+    >
       <summary>Acceptance criteria and scope links</summary>
       {tasks.map((t) => (
         <article key={t.id}>
@@ -361,7 +394,14 @@ function Plan({ content, save, editable }) {
   );
 }
 
-export default function ExecutionPanel({ project, token, saved, onSync }) {
+export default function ExecutionPanel({
+  project,
+  token,
+  saved,
+  onSync,
+  sessionId,
+  planFields,
+}) {
   const base = "/api/projects/" + project.id;
   const revision = project.revision;
   const owner = project.role === "developer";
@@ -377,6 +417,15 @@ export default function ExecutionPanel({ project, token, saved, onSync }) {
   const [hours, setHours] = useState("168");
   const [version, setVersion] = useState(0);
   const [sheet, setSheet] = useState(null);
+  useEffect(() => {
+    const refresh = () => setVersion((v) => v + 1);
+    window.addEventListener("br:update", refresh);
+    const timer = setInterval(refresh, 20000);
+    return () => {
+      window.removeEventListener("br:update", refresh);
+      clearInterval(timer);
+    };
+  }, []);
   const expected = { expected_revision: revision };
   const handoff = base + "/handoff?revision=" + revision;
   useEffect(() => {
@@ -410,8 +459,12 @@ export default function ExecutionPanel({ project, token, saved, onSync }) {
     project.updated_at,
     version,
   ]);
-  async function run(fn) {
+  async function run(fn, savingPlan = false) {
     if (busy) return;
+    if (!savingPlan && document.querySelector("[data-plan-dirty]")) {
+      setErr("Save execution details before taking another action.");
+      return;
+    }
     setErr("");
     setBusy(true);
     try {
@@ -445,6 +498,7 @@ export default function ExecutionPanel({ project, token, saved, onSync }) {
         <button onClick={() => setVersion((v) => v + 1)}>Check again</button>
       </div>
       {err && <p role="alert">{err}</p>}
+      {!checks && !err && <p role="status">Checking this revision…</p>}
       {!saved && (
         <p className="warn">
           Save or refresh the current project before continuing.
@@ -461,6 +515,7 @@ export default function ExecutionPanel({ project, token, saved, onSync }) {
               ? "READY TO HAND OFF"
               : checks.blockers.length + " ITEMS TO RESOLVE"}
           </small>
+          <Overview checks={checks} project={project} />
           {project.locked && !checks.ready && (
             <p className="warn">Reopen this revision before making changes.</p>
           )}
@@ -530,14 +585,22 @@ export default function ExecutionPanel({ project, token, saved, onSync }) {
             />
           ))}
           <Plan
+            planFields={planFields}
             key={revision}
             content={project.content}
             editable={editable}
             save={(content) =>
-              run(async () =>
-                onSync(
-                  await call(base, token, { ...expected, content }, "PUT"),
-                ),
+              run(
+                async () =>
+                  onSync(
+                    await call(
+                      base,
+                      token,
+                      { ...expected, session_id: sessionId, content },
+                      "PUT",
+                    ),
+                  ),
+                true,
               )
             }
           />
@@ -583,9 +646,11 @@ export default function ExecutionPanel({ project, token, saved, onSync }) {
             <details open={!!fresh}>
               <summary>Access links and project data</summary>
               <p>
-                Client links allow responses and client approval. Handoff links
-                show only the approved snapshot. Copy new links before leaving
-                this tab.
+                Clients can respond and approve. To collect separate approvals,
+                issue a link per representative and choose Require signature for
+                each. When any are required, only those links can sign, and each
+                must approve this revision. Handoff links show only the approved
+                snapshot. Copy new links before leaving this tab.
               </p>
               <label>
                 Private link label
@@ -645,6 +710,31 @@ export default function ExecutionPanel({ project, token, saved, onSync }) {
                       ? "expires " + new Date(l.expires_at).toLocaleString()
                       : "inactive"}
                   </span>
+                  {l.kind === "client" &&
+                    editable &&
+                    (l.required || l.active) && (
+                      <button
+                        onClick={() =>
+                          run(async () => {
+                            if (
+                              !confirm(
+                                "Changing required signers starts a new revision and clears approvals. Continue?",
+                              )
+                            )
+                              return;
+                            onSync(
+                              await call(
+                                base + "/links/" + l.id + "/signer",
+                                token,
+                                { ...expected, required: !l.required },
+                              ),
+                            );
+                          })
+                        }
+                      >
+                        {l.required ? "Make optional" : "Require signature"}
+                      </button>
+                    )}
                   {l.active && (
                     <button
                       onClick={() =>
@@ -671,34 +761,80 @@ export default function ExecutionPanel({ project, token, saved, onSync }) {
                 Replacing the developer link signs out all previous developer
                 links. Save the new address from this tab privately.
               </p>
-              <button onClick={() => run(async () => {
-                if (window.prompt("Type ROTATE to invalidate your developer link and open a new one.") !== "ROTATE") return;
-                const key = await call(base + "/rotate-owner", token, expected);
-                location.replace("/project/" + project.id + "#token=" + key.owner_token);
-              })}>
+              <button
+                onClick={() =>
+                  run(async () => {
+                    if (
+                      window.prompt(
+                        "Type ROTATE to invalidate your developer link and open a new one.",
+                      ) !== "ROTATE"
+                    )
+                      return;
+                    const key = await call(
+                      base + "/rotate-owner",
+                      token,
+                      expected,
+                    );
+                    location.replace(
+                      "/project/" + project.id + "#token=" + key.owner_token,
+                    );
+                  })
+                }
+              >
                 Replace developer link
               </button>
               <h3>Archived images</h3>
-              <button onClick={() => run(async () => {
-                const images = await call(base + "/images", token);
-                setArchive({revision, items: images.filter((image) => !image.attached)});
-              })}>
+              <button
+                onClick={() =>
+                  run(async () => {
+                    const images = await call(base + "/images", token);
+                    setArchive({
+                      revision,
+                      items: images.filter((image) => !image.attached),
+                    });
+                  })
+                }
+              >
                 Check removed images
               </button>
               {archive?.revision === revision && (
                 <>
-                  {!archive.items.length && <p>No removed images in storage.</p>}
+                  {!archive.items.length && (
+                    <p>No removed images in storage.</p>
+                  )}
                   {archive.items.map((image) => (
                     <div key={image.id} className="row">
                       <span>
-                        {image.label} · {image.id.slice(0, 8)} · {Math.ceil(image.bytes / 1024)} KB
-                        {image.last_revision && " · last used in r" + image.last_revision}
+                        {image.label} · {image.id.slice(0, 8)} ·{" "}
+                        {Math.ceil(image.bytes / 1024)} KB
+                        {image.last_revision &&
+                          " · last used in r" + image.last_revision}
                       </span>
-                      <button disabled={!editable} onClick={() => run(async () => {
-                        if (window.prompt("Erase this image permanently? Earlier versions using it will become view-only. Type DELETE.") !== "DELETE") return;
-                        await call(base + "/images/" + image.id, token, { ...expected, confirm: "DELETE" }, "DELETE");
-                        setArchive({revision, items: archive.items.filter((item) => item.id !== image.id)});
-                      })}>
+                      <button
+                        disabled={!editable}
+                        onClick={() =>
+                          run(async () => {
+                            if (
+                              window.prompt(
+                                "Erase this image permanently? Earlier versions using it will become view-only. Type DELETE.",
+                              ) !== "DELETE"
+                            )
+                              return;
+                            await call(
+                              base + "/images/" + image.id,
+                              token,
+                              { ...expected, confirm: "DELETE" },
+                              "DELETE",
+                            );
+                            setArchive({
+                              revision,
+                              items: archive.items.filter(
+                                (item) => item.id !== image.id,
+                              ),
+                            });
+                          })
+                        }
+                      >
                         Erase image
                       </button>
                     </div>

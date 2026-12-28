@@ -1,4 +1,9 @@
 import {API_URL} from "../services/portalApi";
+import Team from "./Team";
+import {Room,Details} from "./Room";
+import {color,useLive} from "../services/useLive";
+import {Concept,Guide} from "./Visuals";
+import {nameForSession} from "../services/member";
 import ExecutionPanel from "./ExecutionPanel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -142,6 +147,12 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
   const [sessionId] = useState(()=>crypto.randomUUID());
   const [activeField,setActiveField]=useState(null);
+  const [name,setName]=useState(nameForSession);
+  const connected=useLive(projectId,token,sessionId,!!project);
+  const reader=useRef(null);
+  const editing=useRef(false);
+  const [guided,setGuided]=useState(false);
+  const [currentStep,setStep]=useState(0);
 
   const [unreadCount, setUnreadCount] = useState(0);
   const [showActivity, setShowActivity] = useState(false);
@@ -197,6 +208,9 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   const projectRef = useRef(null);
   const draftRef = useRef(null);
   const editSeqRef = useRef(0);
+  useEffect(()=>{
+    editing.current=Boolean(editingReqId||editingDelId||editingQId||isAddingReq||isAddingBrief||isAddingQ||isAddingPoll);
+  },[editingReqId,editingDelId,editingQId,isAddingReq,isAddingBrief,isAddingQ,isAddingPoll]);
   const isDirtyRef = useRef(false);
   const isSavingRef = useRef(false);
   const saveTimerRef = useRef(null);
@@ -217,6 +231,8 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   }, []);
 
   const syncServerProject = useCallback((serverProject, resetDraft = true) => {
+    if(projectRef.current && (serverProject.revision<projectRef.current.revision||
+       (serverProject.revision===projectRef.current.revision&&serverProject.updated_at<projectRef.current.updated_at)))return;
     projectRef.current = serverProject;
     setProject(serverProject);
     if (resetDraft) {
@@ -374,9 +390,8 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
       if (isInitial) return;
 
-      const myRole = projectRef.current?.role;
-      const otherPartyEvents = fresh.filter((e) => e.actor && e.actor !== myRole);
-
+      const otherPartyEvents = fresh.filter(e=> !e.author_id || e.author_id!==reader.current ||
+        (!isSavingRef.current && e.revision>projectRef.current?.revision));
       if (otherPartyEvents.length > 0) {
         setUnreadCount((c) => c + otherPartyEvents.length);
         const latest = otherPartyEvents[otherPartyEvents.length - 1];
@@ -384,13 +399,13 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
           Array.isArray(latest.changes) && latest.changes.length > 0
             ? latest.changes[0]
             : latest.action || "updated the project";
-        const actorLabel = latest.actor === "developer" ? "Developer" : "Client";
+        const actorLabel = latest.person || latest.actor;
         pushToast(`${actorLabel}: ${summary}`, "info");
 
-        if (!isDirtyRef.current && !isSavingRef.current && !conflictRef.current) {
+        if (!editing.current && !document.querySelector("[data-plan-dirty]") && !isDirtyRef.current && !isSavingRef.current && !conflictRef.current) {
           try {
             const refreshed = await fetchProject(projectId, token);
-            if (activeTabRef.current && !isDirtyRef.current && !isSavingRef.current && !conflictRef.current) {
+            if (activeTabRef.current && !editing.current && !document.querySelector("[data-plan-dirty]") && !isDirtyRef.current && !isSavingRef.current && !conflictRef.current) {
               syncServerProject(refreshed, true);
             }
           } catch {
@@ -440,8 +455,9 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
   useEffect(() => {
     activeTabRef.current = true;
-    loadInitial();
+    const start=setTimeout(loadInitial,0);
     return () => {
+      clearTimeout(start);
       activeTabRef.current = false;
       clearAutosaveTimer();
     };
@@ -449,7 +465,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
   useEffect(() => {
     const onBeforeUnload = (e) => {
-      if (isDirtyRef.current || isSavingRef.current) {
+      if (isDirtyRef.current || isSavingRef.current || document.querySelector("[data-plan-dirty]")) {
         e.preventDefault();
         e.returnValue = "";
       }
@@ -484,6 +500,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
       }
     };
 
+    window.addEventListener("br:update",poll);
     const intervalId = setInterval(poll, POLL_INTERVAL_MS);
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") poll();
@@ -491,6 +508,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
+      window.removeEventListener("br:update",poll);
       clearInterval(intervalId);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
@@ -503,20 +521,24 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     let stopped = false;
     let timer;
 
+    let pending=false;
     const heartbeat = async () => {
+      if(pending)return;
       if (stopped || document.visibilityState !== "visible") return;
 
 
 
 
       try {
+        pending=true;
         const response = await sendPresence(projectId, token, {
           session_id: sessionId,
-          name: project.role === "developer" ? "Developer" : "Client",
+          name: name || (project.role === "developer" ? "Developer " : "Client ")+sessionId.slice(0,4),
           field: activeField,
         });
 
         if (!stopped) {
+          reader.current=response.reader;
           setParticipants(Array.isArray(response?.people) ? response.people : []);
           if (typeof response?.unread === "number") {
             setUnreadCount(response.unread);
@@ -536,12 +558,14 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
 
         if (!stopped) {
-          timer = setTimeout(heartbeat, 15000);
+          pending=false;clearTimeout(timer);timer = setTimeout(heartbeat, 12000);
         }
       }
     };
 
     timer=setTimeout(heartbeat,100);
+    function wake(){if(!pending){clearTimeout(timer);timer=setTimeout(heartbeat,150)}}
+    window.addEventListener("br:people",wake);
 
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
@@ -554,10 +578,11 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
     return () => {
       stopped = true;
+      window.removeEventListener("br:people",wake);
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [projectId, token, project?.role, activeField,sessionId]);
+  }, [projectId, token, project?.role, activeField,sessionId,name]);
 
   
   // PHASE 4: Fetch collaboration notifications (real unread inbox)
@@ -579,8 +604,8 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
   useEffect(() => {
     if (!project || !token) return undefined;
-    loadNotifications();
-
+    const start=setTimeout(loadNotifications,0);
+    window.addEventListener("br:update",loadNotifications);
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") {
         loadNotifications();
@@ -588,7 +613,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     }, 12000);
 
     return () => {
-      clearInterval(timer);
+      clearTimeout(start);window.removeEventListener("br:update",loadNotifications);clearInterval(timer);
     };
   }, [project, token, loadNotifications]);
 
@@ -638,7 +663,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
 
   const handleManualRefresh = async () => {
-    if (isDirtyRef.current && !window.confirm("Discard unsaved local edits and load the latest server version?")) {
+    if ((isDirtyRef.current || document.querySelector("[data-plan-dirty]")) && !window.confirm("Discard unsaved local edits and load the latest server version?")) {
       return;
     }
     try {
@@ -683,6 +708,10 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   };
 
   const handleApprove = async () => {
+    if (document.querySelector("[data-plan-dirty]")) {
+      setActionError("Save execution details before approving.");
+      return;
+    }
     if (!project || actionBusy) return;
 
     const currentDraft = draftRef.current;
@@ -1123,19 +1152,12 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
   const sortedQuestions = useMemo(() => {
     const list = draft?.report?.questions || [];
-    const ans = draft?.answers || {};
-    const isClient = project?.role === "client";
     return [...list].sort((a, b) => {
-      if (isClient) {
-        const aUnresolved = !String(ans[a.id] || "").trim();
-        const bUnresolved = !String(ans[b.id] || "").trim();
-        if (aUnresolved !== bUnresolved) return aUnresolved ? -1 : 1;
-      }
       const ra = PRIORITY_RANK[normalizePriority(a.priority)] ?? 1;
       const rb = PRIORITY_RANK[normalizePriority(b.priority)] ?? 1;
       return ra - rb;
     });
-  }, [draft, project?.role]);
+  }, [draft]);
 
   const filteredRequirements = useMemo(() => {
     const reqs = draft?.report?.requirements || [];
@@ -1214,8 +1236,16 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
   const canEdit = Boolean(project.can_edit);
   const canDefine=canEdit && project.role==="developer";
+  function fieldProps(key,allowed=canDefine){
+    if(!allowed)return {};
+    const other=participants.find(p=>p.field===key&&p.session_id!==sessionId);
+    return {"data-claim":key,"data-editor":other?.name||undefined,inert:other?true:undefined,
+      style:other?{"--person":color(other)}:undefined,
+      onFocusCapture:e=>{if(!other&&e.target.matches("input,textarea,select,button"))setActiveField(key)},
+      onBlurCapture:e=>{if(!e.currentTarget.contains(e.relatedTarget))setActiveField(null)}}
+  }
   const myApproved =
-    project.role === "developer" ? project.developer_approved : project.client_approved;
+    project.role === "developer" ? project.developer_approved : project.client_approved||project.signed_by_me;
 
   const saveLabel =
     saveState === "saving"
@@ -1248,7 +1278,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
             {participants.length > 0 && (
               <div
                 className="portal-online-users"
-                title="Advisory presence — multiple people may view or edit simultaneously"
+                title="People in this project"
               >
                 <span className="portal-online-count">
                   <Users size={12} /> {participants.length} online
@@ -1265,7 +1295,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                     <span
                       key={p.session_id}
                       title={`${p.name} (${p.role})${isSelf ? " · You" : ""}${p.field ? ` · editing ${p.field}` : ""}`}
-                      className={`portal-online-avatar ${p.role === "client" ? "client" : "dev"}`}
+                      style={{background:color(p),color:"#061918"}} className={`portal-online-avatar ${p.role === "client" ? "client" : "dev"}`}
                     >
                       {initials}
                     </span>
@@ -1352,11 +1382,11 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                 {notifications.map((ev) => (
                   <div className="portal-activity-item unread" key={`notif-${ev.id}`}>
                     <div className="portal-activity-meta">
-                      <span className={`portal-role-pill ${ev.actor}`}>{ev.actor}</span>
+                      <span className={`portal-role-pill ${ev.actor}`}>{ev.person||ev.actor}</span>
                       <span>REV {ev.revision}</span>
                       <small>{formatRelativeTime(ev.created_at)}</small>
                     </div>
-                    <strong>{ev.action}</strong>
+                    <strong>{ev.action.replaceAll("_"," ")}</strong><Details event={ev}/>
                     {Array.isArray(ev.changes) && ev.changes.length > 0 && (
                       <ul>
                         {ev.changes.map((c, i) => (
@@ -1388,11 +1418,11 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               {reversedActivity.map((ev) => (
                 <div className="portal-activity-item" key={ev.id}>
                   <div className="portal-activity-meta">
-                    <span className={`portal-role-pill ${ev.actor}`}>{ev.actor}</span>
+                    <span className={`portal-role-pill ${ev.actor}`}>{ev.person||ev.actor}</span>
                     <span>REV {ev.revision}</span>
                     <small>{formatRelativeTime(ev.created_at) || formatDisplayDate(ev.created_at)}</small>
                   </div>
-                  <strong>{ev.action}</strong>
+                  <strong>{ev.action.replaceAll("_"," ")}</strong><Details event={ev}/>
                   {Array.isArray(ev.changes) && ev.changes.length > 0 && (
                     <ul>
                       {ev.changes.map((c, i) => (
@@ -1495,6 +1525,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
           </div>
         )}
 
+        <Room people={participants} name={name} onName={setName} connected={connected} session={sessionId} draft={draft}/>
         {/* Approval & Access Control Bar */}
         <section className={`portal-status-bar ${project.locked ? "is-locked" : ""}`}>
           <div className="portal-status-info">
@@ -1629,6 +1660,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
             },
             { id: "inspiration", label: `Inspiration Board (${draft.references?.length || 0})` },
             { id: "deliverables", label: `Deliverables (${stats.delTotal})` },
+            { id: "team", label:"Team & files" },
             { id: "execution", label: "Readiness & access" },
             { id: "history", label: "History & Approval" },
           ].map((tab) => (
@@ -1636,14 +1668,15 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               key={tab.id}
               type="button"
               className={activeTab === tab.id ? "active" : ""}
-              onClick={() => { setActiveField(null);setActiveTab(tab.id); }}
+              onClick={() => { if(activeTab!==tab.id&&document.querySelector("[data-plan-dirty]")&&!confirm("Leave without saving your execution details?"))return;setActiveField(null);setActiveTab(tab.id); }}
             >
               {tab.label}
             </button>
           ))}
         </nav>
 
-        {activeTab === "execution" && <ExecutionPanel project={project} token={token}
+        {activeTab==="team"&&<Team project={project} token={token} saved={saveState==="saved"&&!remoteUpdateNotice&&!actionBusy}/>}
+        {activeTab === "execution" && <ExecutionPanel project={project} token={token} sessionId={sessionId} planFields={fieldProps("execution")}
           saved={saveState==="saved"&&!remoteUpdateNotice&&!actionBusy}
           onSync={(updated)=>{if(!isDirtyRef.current && updated.revision>=projectRef.current.revision) syncServerProject(updated,true); else setRemoteUpdateNotice(true);}}/>}
         {/* 1. Overview */}
@@ -1653,7 +1686,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               {canDefine ? (
                 <input
                   type="text"
-                  className="portal-title-input"
+                  className="portal-title-input" {...fieldProps("title")}
                   maxLength={120}
                   value={draft.title}
 
@@ -1884,7 +1917,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               const isCollapsed = collapsedReqIds.has(r.id);
               const showEvidence = openEvidenceIds.has(r.id);
               return (
-                <div className="portal-row" key={r.id}>
+                <div className="portal-row" {...fieldProps("req:"+r.id)} key={r.id}>
                   {isEditing && canDefine ? (
                     <div className="portal-inline-form full">
                       <div className="portal-inline-grid">
@@ -2099,7 +2132,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               <p className="portal-empty">No brief fields yet.</p>
             ) : (
               draft.report.draft_brief.map((b, idx) => (
-                <div className="portal-brief-item" key={`${b.label}-${idx}`}>
+                <div className="portal-brief-item" {...fieldProps("brief:"+idx)} key={`${b.label}-${idx}`}>
                   <div className="portal-brief-head">
                     <label>{b.label}</label>
                     <div className="portal-brief-controls">
@@ -2199,7 +2232,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               <p className="portal-empty">No deliverables yet.</p>
             ) : (
               draft.report.checklist.map((item) => (
-                <div className="portal-del-row" key={item.id}>
+                <div className="portal-del-row" {...fieldProps("task:"+item.id)} key={item.id}>
                   {editingDelId === item.id && canDefine ? (
                     <div className="portal-add-bar full">
                       <input
@@ -2289,6 +2322,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
         )}
 
         {/* 4. Decisions (Interactive Questions + Polls) */}
+        {activeTab==="decisions"&&sortedQuestions.length>1&&<Guide {...{guided,setGuided,currentStep,setStep,questions:sortedQuestions,draft}}/>}
         {activeTab === "decisions" && (
         <div className="iq-decisions-stack">
         <section className="portal-card" id="pd-questions">
@@ -2346,6 +2380,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
             <p className="portal-empty">No clarification questions yet.</p>
           ) : (
             sortedQuestions.map((q, idx) => {
+              if(guided&&idx!==Math.min(currentStep,sortedQuestions.length-1))return null;
               const prio = normalizePriority(q.priority);
               const ans = draft.answers?.[q.id] ?? "";
               const ctrl = draft.controls?.[q.id] || {
@@ -2356,7 +2391,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               const isAnswered = String(ans).trim().length > 0;
               const editor=participants.find(p=>p.session_id!==sessionId && p.field===q.id);
               return (
-                <div className={`portal-q-card ${isAnswered ? "is-answered" : ""}`} key={q.id}>
+                <div {...(editingQId===q.id?fieldProps("question:"+q.id):{})} className={`portal-q-card ${isAnswered ? "is-answered" : ""}`} key={q.id}>
                   {editingQId === q.id && canDefine ? (
                     <div className="portal-inline-form full">
                       <textarea
@@ -2434,7 +2469,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                         )}
                       </div>
 
-                      <div className="portal-answer-box" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setActiveField(null);}}>
+                      <div {...fieldProps(q.id,canEdit)} className="portal-answer-box" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setActiveField(null);}}>
                         {editor&&<small role="status">{editor.name} is editing this answer</small>}
                         <InteractiveQuestionRenderer
                           question={q}
@@ -2559,7 +2594,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               <p className="portal-empty">No design preference polls yet.</p>
             ) : (
               draft.polls.map((poll) => (
-                <div className="portal-poll-card" key={poll.id}>
+                <div className="portal-poll-card" {...fieldProps("poll:"+poll.id,canEdit)} key={poll.id}>
                   <div className="portal-poll-head">
                     <strong>{poll.question}</strong>
                     {canDefine && (
@@ -2603,6 +2638,10 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
         )}
 
         {/* 5. Inspiration Board */}
+        {activeTab==="inspiration"&&canEdit&&<Concept project={project} token={token} onPick={(accent,font)=>applyDraftChange(next=>{
+          next.references.push({id:"C"+crypto.randomUUID(),kind:"color",label:"Concept accent",value:accent},{id:"F"+crypto.randomUUID(),kind:"font",label:"Concept font",value:font});
+          return next
+        })}/>}
         {activeTab === "inspiration" && (
           <section className="portal-card" id="pd-design">
             <div className="portal-card-head">

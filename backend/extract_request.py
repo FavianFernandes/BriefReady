@@ -1,5 +1,6 @@
 """Short-lived parser process. Only return extracted text or a safe error."""
 from io import BytesIO
+from functools import lru_cache
 import json
 import sys
 from zipfile import ZipFile
@@ -25,6 +26,7 @@ def pdf(data, warnings):
         if len(doc) > 20:
             raise Rejected("Choose a PDF with at most 20 pages.")
         pages = []
+        scanned=0
         for i in range(len(doc)):
             page = doc[i]
             textpage = page.get_textpage()
@@ -32,12 +34,23 @@ def pdf(data, warnings):
                 raise Rejected("PDF page is too long. Choose a shorter excerpt.")
             part = textpage.get_text_bounded().replace("\r\n", "\n").strip()
             textpage.close()
-            page.close()
             if not part:
-                raise Rejected(f"No selectable text on page {i+1}. Remove blank pages or upload a screenshot.")
+                scanned+=1
+                if scanned>4:
+                    raise Rejected("Split scanned PDFs into groups of up to four pages.")
+                size=max(page.get_size())
+                if not 1<=size<=20000:
+                    raise Rejected("Unsupported page size.")
+                bitmap=page.render(scale=min(3,1600/size))
+                flat=bitmap.to_pil().convert("RGB")
+                bitmap.close()
+                part=ocr(flat,warnings)
+                if not part.strip():
+                    raise Rejected(f"No readable text on page {i+1}. Review the scan.")
+            page.close()
             pages.append(part)
             check("\n\n".join(pages))
-        warnings.append("Check page order and tables. Text inside pictures is skipped.")
+        warnings.append("Check page order and tables. OCR runs only on pages without selectable text.")
         return "\n\n".join(pages)
 
 
@@ -77,14 +90,22 @@ def image(data, kind, warnings):
         rgba = ImageOps.exif_transpose(im).convert("RGBA")
         flat = Image.new("RGB", rgba.size, "white")
         flat.paste(rgba, mask=rgba.getchannel("A"))
+    return ocr(flat,warnings)
+
+@lru_cache(maxsize=1)
+def model():
     try:
         from rapidocr_onnxruntime import RapidOCR
-        import numpy as np
         engine = RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1, use_cls=False)
     except Exception:
         raise Rejected("OCR unavailable on this server. Paste text or use a document.")
+    return engine
+
+def ocr(flat,warnings):
+    engine=model()
+    import numpy as np
     rows, _ = engine(np.asarray(flat)[:,:,::-1].copy())
-    warnings.append("OCR can misread words, amounts and dates. Check against the image.")
+    if not any(w.startswith("OCR can") for w in warnings): warnings.append("OCR can misread words, amounts and dates. Check against the image.")
     return "\n".join(r[1] for r in rows or [])
 
 
@@ -111,7 +132,8 @@ if __name__ == "__main__":
     kind = sys.argv[1]
     if sys.platform.startswith("linux") and kind in ("pdf","docx","xlsx","csv","txt"):
         import resource
-        resource.setrlimit(resource.RLIMIT_AS, (320*1024**2,)*2)
+        limit=(1536 if kind=="pdf" else 320)*1024**2
+        resource.setrlimit(resource.RLIMIT_AS, (limit,)*2)
     try:
         output = parse(kind, sys.stdin.buffer.read())
     except Rejected as err:

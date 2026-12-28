@@ -1,4 +1,5 @@
 """Saved project workspaces, client access and revision-based approval."""
+import activity
 import hashlib
 import re
 import secrets
@@ -167,6 +168,7 @@ class ProjectView(StrictModel):
     locked: bool
     developer_approved: bool
     client_approved: bool
+    signed_by_me: bool = False
     edit_deadline: AwareDatetime | None
     editing_expired: bool
     access_requested: bool
@@ -188,6 +190,9 @@ class ActivityEvent(StrictModel):
     action: str
     revision: int
     changes: list[str]
+    delta: list[dict] = Field(default_factory=list)
+    person: str | None = None
+    author_id: str | None = None
     created_at: AwareDatetime
 
 
@@ -248,12 +253,19 @@ def get_project_row(conn, project_id, token, for_update=False):
         role = "developer"
     elif row:
         link = conn.execute(
-            """SELECT id FROM br_workspace.links WHERE project_id=%s AND kind='client'
+            """SELECT id, EXISTS (SELECT 1 FROM br_workspace.signatures WHERE link_id=l.id
+             AND revision=%s) AS signed FROM br_workspace.links l WHERE project_id=%s AND kind='client'
            AND token_hash=%s AND revoked_at IS NULL AND expires_at>clock_timestamp()""",
-            (project_id,token_hash(token))).fetchone()
+            (row["revision"],project_id,token_hash(token))).fetchone()
         if link:
             role = "client"
             row["link_id"] = link["id"]
+            row["signed_by_me"]=link["signed"]
+    if row and role is None and conn.execute("""SELECT 1 FROM br_workspace.sessions s
+        JOIN br_workspace.bookmarks b ON b.account_id=s.account_id WHERE s.digest=%s AND s.expires>now()
+        AND b.project_id=%s AND b.owner_digest=%s""",(token_hash(token),project_id,row["owner_token_hash"])).fetchone():
+        role="developer"
+    activity.actor.set(activity.reader(project_id,token))
     if role is None:
         # Same response for absent projects and wrong project tokens.
         raise HTTPException(404, "Project not found or access denied.")
@@ -301,6 +313,7 @@ def project_view(row, role):
         "locked": row["locked"],
         "developer_approved": row["developer_approved_revision"] == revision,
         "client_approved": row["client_approved_revision"] == revision,
+        "signed_by_me": bool(row.get("signed_by_me")),
         "edit_deadline": row["edit_deadline"],
         "editing_expired": is_expired(row),
         "access_requested": row["access_requested"],
@@ -312,13 +325,7 @@ def project_view(row, role):
 
 
 def record_activity(conn, project_id, actor, action, revision, changes=()):
-    conn.execute(
-        """
-        INSERT INTO briefready_activity(project_id, actor, action, revision, changes)
-        VALUES (%s, %s, %s, %s, %s)
-        """,
-        (project_id, actor, action, revision, Jsonb(list(changes))),
-    )
+    activity.log(conn, project_id, actor, action, revision, changes)
 
 
 def changed_sections(old, new):
@@ -369,6 +376,7 @@ def create_project(data: ProjectCreate):
     owner_token = secrets.token_urlsafe(32)
     client_token = secrets.token_urlsafe(32)
     content = data.content.model_dump(mode="json")
+    activity.actor.set(activity.reader(project_id,owner_token))
     with db_transaction() as conn:
         row = conn.execute(
             """
@@ -433,13 +441,12 @@ def update_project(project_id: UUID, data: ProjectUpdate, token: str = Depends(r
                 raise HTTPException(403,"Clients can answer, vote and add new references only.")
         changed = [key for key in before["answers"].keys() | content["answers"].keys()
                    if before["answers"].get(key)!=content["answers"].get(key)]
-        if changed and conn.execute("""SELECT 1 FROM br_workspace.presence
-            WHERE project_id=%s AND field=ANY(%s) AND seen>NOW()-interval '45 seconds'
-              AND (session_id IS DISTINCT FROM %s OR role<>%s OR link_id IS DISTINCT FROM %s)
-              AND (role='developer' OR EXISTS (SELECT 1 FROM br_workspace.links l
-                  WHERE l.id=link_id AND l.revoked_at IS NULL AND l.expires_at>NOW()))
-              LIMIT 1""",(project_id,changed,data.session_id,role,row.get("link_id"))).fetchone():
-            raise HTTPException(423,"Another participant is editing this answer. Wait for them to finish, then refresh.")
+        left,right = activity.fields(before),activity.fields(content)
+        changed.extend(k for k in left.keys()|right.keys() if left.get(k)!=right.get(k))
+        for key in list(changed):
+            if key.startswith(("question:","control:")):
+                changed.append(key.split(":",1)[1])
+        activity.reserved(conn,row,role,data.session_id,changed)
         if content == before:
             return project_view(row, role)
         if role=="developer":
@@ -471,7 +478,7 @@ def read_activity(project_id: UUID, after: int = Query(default=0, ge=0),
         row, role = get_project_row(conn, project_id, token)
         events = conn.execute(
             """
-            SELECT id, actor, action, revision, changes, created_at
+            SELECT id, actor, action, revision, changes, created_at, person, author_id, delta
             FROM briefready_activity WHERE project_id = %s AND id > %s
             ORDER BY id ASC LIMIT 101
             """,
@@ -500,9 +507,29 @@ def approve_project(project_id: UUID, data: RevisionRequest, token: str = Depend
                    if c.get("required") and not row["content"]["answers"].get(k)]
         if missing:
             raise HTTPException(422, {"message":"Complete required answers before approval.", "questions":missing})
+        from release import normalized, history
+        from intelligence import assess
+        checks=assess(row,normalized(row),history(conn,project_id))
+        reasons=[b for b in checks["blockers"] if b["code"] not in ("approval","lock")]
+        reasons.extend(activity.pending(conn,row))
+        if reasons:
+            raise HTTPException(409,{"message":"Resolve readiness blockers before approval.","blockers":reasons})
         if role == "developer":
             developer = rev
         else:
+            required=activity.signers(conn,project_id,rev)
+            if required:
+                if not any(s["id"]==row["link_id"] for s in required):
+                    raise HTTPException(403,"Only the selected representatives may sign.")
+                signed=conn.execute("""INSERT INTO br_workspace.signatures(link_id,revision,person)
+                    VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING link_id""",
+                    (row["link_id"],rev,activity.display(role))).fetchone()
+                if not signed:
+                    return project_view(row,role)
+                if any(not s["signed_at"] and s["id"]!=row["link_id"] for s in required):
+                    row["signed_by_me"]=True
+                    record_activity(conn,project_id,role,"representative_signed",rev)
+                    return project_view(row,role)
             client = rev
         locked = developer == rev and client == rev
         updated = conn.execute(
@@ -516,6 +543,8 @@ def approve_project(project_id: UUID, data: RevisionRequest, token: str = Depend
             (developer, client, locked, project_id),
         ).fetchone()
         record_activity(conn, project_id, role, "approved", rev)
+        if role == "client" and required:
+            updated["signed_by_me"] = True
         if locked:
             record_activity(conn, project_id, role, "project_locked", rev)
         return project_view(updated, role)

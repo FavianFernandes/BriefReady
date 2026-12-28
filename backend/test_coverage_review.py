@@ -2,7 +2,7 @@
 import json
 import unittest
 from types import SimpleNamespace as NS
-from unittest.mock import patch, Mock
+from unittest.mock import patch
 from fastapi.testclient import TestClient
 from main import app
 from portal import ProjectContent
@@ -57,7 +57,7 @@ class CoverageTests(unittest.TestCase):
         missing = [r["title"] for r in report["requirements"] if r["status"] == "missing"]
         self.assertEqual(missing, ["Delivery responsibility", "Delivery coverage", "Order handling", "Definition of done"])
         self.assertEqual(len(report["checklist"]), 5)
-        self.assertEqual(len(report["questions"]), 6)
+        self.assertEqual({q["requirement_id"] for q in report["questions"]}, {r["id"] for r in report["requirements"] if r["status"]!="confirmed"})
         self.assertTrue(any("deliver orders" in q["question"] for q in report["questions"]))
         for r, b in zip(report["requirements"], report["draft_brief"]):
             self.assertEqual(r["id"], b["requirement_id"])
@@ -106,6 +106,14 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(len(r.checklist), 1)
         self.assertEqual(r.questions[0].priority, "high")
         self.assertEqual(r.requirements[1].evidence, "Pay online. No online payments.")
+
+    def test_unreported_payment_conflict(self):
+        s = "Build a shop. We want online payments through UPI and credit cards. However, we do not want any online payment functionality."
+        r = run_case(s,[item("Build a shop"),item("online payments through UPI","feature")])
+        self.assertEqual(len(r.checklist),1)
+        self.assertEqual(r.requirements[-1].status,"unclear")
+        self.assertIn(r.requirements[-1].evidence,s)
+        self.assertEqual(r.questions[0].priority,"high")
 
     def test_unrelated_request(self):
         r = run_case("Create a printed brochure.", [item("printed brochure")])

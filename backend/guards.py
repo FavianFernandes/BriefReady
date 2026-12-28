@@ -35,7 +35,11 @@ class RequestGuard:
         }:
             return await self.app(scope, receive, send)
         path = scope["path"].rstrip("/")
-        limit = {"/api/analyze": 12, "/api/extract": 20, "/api/projects": 45}.get(path)
+        limit = {"/api/accounts/login":10,"/api/accounts/register":5,"/api/design":6,"/api/analyze": 12, "/api/extract": 20, "/api/projects": 45}.get(path)
+        if path.endswith("/discussion"):
+            path,limit="/api/discussion",30
+        if path.endswith("/design"):
+            path,limit="/api/design",6
         if limit and not self.admitted(
             ((scope.get("client") or ["unknown"])[0], path), limit
         ):
@@ -44,7 +48,7 @@ class RequestGuard:
                 429,
                 headers={"Retry-After": "60"},
             )(scope, receive, send)
-        if path == "/api/extract" or path.endswith("/images"):
+        if path == "/api/extract" or (scope["method"]=="POST" and path.endswith(("/images","/documents"))):
             return await self.app(scope, receive, send)
         body = bytearray()
         while True:

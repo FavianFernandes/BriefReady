@@ -76,8 +76,9 @@ export default function RevisionHistoryPanel({
   }, [projectId, token]);
 
   useEffect(() => {
-    loadVersions();
-  }, [loadVersions, currentRevision]);
+    const start=setTimeout(loadVersions,0);
+    return ()=>clearTimeout(start);
+  }, [loadVersions, currentRevision,locked]);
 
   const handlePreview = async (rev) => {
     setPreviewRev(rev);

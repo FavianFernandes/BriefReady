@@ -74,7 +74,7 @@ def links(project_id: UUID, token: str = auth):
         _, role = get_project_row(conn, project_id, token)
         require_owner(role)
         return conn.execute(
-            """SELECT id,label,kind,issued_at,expires_at,revoked_at,
+            """SELECT id,label,kind,required,issued_at,expires_at,revoked_at,
             payload->'revision' AS revision,revoked_at IS NULL AND expires_at>NOW() AS active
             FROM br_workspace.links WHERE project_id=%s ORDER BY issued_at DESC""",
             (project_id,),
@@ -118,6 +118,8 @@ def rotate(project_id: UUID, data: RevisionRequest, token: str = auth):
     with db_transaction() as conn:
         owner(conn, project_id, token, data)
         key = secrets.token_urlsafe(32)
+        conn.execute("DELETE FROM br_workspace.presence WHERE project_id=%s AND role='developer'",(project_id,))
+        conn.execute("DELETE FROM br_workspace.bookmarks WHERE project_id=%s",(project_id,))
         conn.execute(
             "UPDATE briefready_projects SET owner_token_hash=%s WHERE id=%s",
             (token_hash(key), project_id),

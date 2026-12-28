@@ -379,9 +379,34 @@ _GENERAL = (
 )
 
 
+def protect_payment_decision(items, original):
+    """An explicit yes and no to online payments must never reach the checklist together."""
+    affirmative = re.search(
+        r"\b(?:we (?:need|want|require)|please (?:allow|enable)|support|accept|enable|include) "
+        r"(?:an? |the )?online payments?\b|(?:^|[.!?]\s+)pay online\b", original, re.I)
+    negative = re.search(
+        r"\b(?:we (?:do not|don't|don’t) (?:want|need|require)|no|without|exclude|disable|not)"
+        r" (?:any )?online payments?\b",original,re.I)
+    if not affirmative or not negative:
+        return items
+    if re.search(r"\b(?:never|not|don't|cannot|can't|won't|without)\s+$",original[:affirmative.start()],re.I):
+        return items
+    topic=re.compile(r"\b(?:payments?|upi|pay online|credit cards?)\b",re.I)
+    hits=[i for i in items if topic.search(i.title+" "+i.detail)]
+    if len(hits)==1 and hits[0].status=="unclear" and hits[0].priority=="high":
+        return items
+    start=min(affirmative.start(),negative.start())
+    end=max(affirmative.end(),negative.end())
+    return [i for i in items if i not in hits]+[ExtractedItem(
+        category="constraint",title="Conflicting online payment instructions",
+        detail="Online payments are both requested and excluded. Confirm the intended checkout method.",
+        evidence=original[start:end].strip(),status="unclear",priority="high",
+        question="Should the site accept online payments? If so, which methods should it support?")]
+
+
 def coverage_check(result, original):
     """Supplement incomplete reviews without imposing a minimum gap count."""
-    items = list(result.items)
+    items = protect_payment_decision(list(result.items),original)
     if not items:
         raise AnalysisError("No reliable requirements or questions returned.")
     # Skip tentative or excluded workflows. The model handles nuanced cases.
@@ -488,6 +513,8 @@ def coverage_check(result, original):
     # Keep the response bounded and retain all model-reviewed conflicts.
     missing_count = sum(i.status == "missing" for i in items)
     for item in additions:
+        if len(items)>=27:
+            break
         if any((i.question or "").strip().casefold() == item.question.casefold() for i in items):
             continue
         if item.status == "missing" and missing_count >= 8:
@@ -508,7 +535,7 @@ def extract_requirements(original_request):
         validator=lambda result: validate_extraction(
             result, original_request, {"confirmed", "unclear"}, 14, True
         ),
-        pass_name="stated_requirements", max_tokens=2500,
+        pass_name="stated_requirements", max_tokens=4000,
         allowed_statuses=["confirmed", "unclear"],
     )
     review = request_structured(
@@ -525,7 +552,7 @@ def extract_requirements(original_request):
         },
         prompt=REVIEW_PROMPT, response_class=ReviewResult,
         validator=lambda result: validate_review(result, stated, original_request),
-        pass_name="requirement_review", max_tokens=2300,
+        pass_name="requirement_review", max_tokens=3200,
         allowed_statuses=["missing"],
     )
     checked = coverage_check(apply_review(stated, review, original_request), original_request)
@@ -560,8 +587,6 @@ def analyze_project(original_request):
             ))
     priority_order = {"high": 0, "medium": 1, "low": 2}
     questions.sort(key=lambda q: priority_order[q.priority])
-    # Keep a short client-facing list while retaining every decision in the brief.
-    questions = questions[:6]
     for number, question in enumerate(questions, 1):
         question.id = f"Q{number}"
     return AnalyzeResponse(

@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import { API_URL } from "../services/portalApi";
 import "./Round3.css";
 
-export default function PrivacyReview({ text, onCancel, onSend }) {
+export default function PrivacyReview({ text, onCancel, onSend, onManual }) {
   const modal = useRef(null);
   const [info, setInfo] = useState(null);
   const [keep, setKeep] = useState([]);
@@ -62,8 +62,7 @@ export default function PrivacyReview({ text, onCancel, onSend }) {
       <small>BRIEFREADY / PRIVACY REVIEW</small>
       <h2>What should Groq see?</h2>
       <p>
-        BriefReady checked this text on its server. Only the version below will
-        go to Groq for AI analysis and become the project source. Review names
+        BriefReady checked this text on its server. The reviewed text becomes the project source. Choose Send for Groq analysis or start with an empty brief and add requirements yourself. Review names
         and business details yourself.
       </p>
       {err && <p role="alert">{err}</p>}
@@ -107,6 +106,7 @@ export default function PrivacyReview({ text, onCancel, onSend }) {
       )}
       <div className="row">
         <button onClick={onCancel}>Cancel</button>
+        <button disabled={!info||!output||output.length>12000} onClick={()=>onManual(output)}>Start manually without AI</button>
         <button
           disabled={!info || !output || output.length > 12000}
           className="go"

@@ -75,6 +75,7 @@ class DecisionDatabaseTests(unittest.TestCase):
         d["answers"]={}
         d["controls"]["Q1"]["required"]=True
         d["report"]["questions"][0]["question"]="Choose a layout"
+        d["execution"]={"criteria":{"D1":"Booking succeeds."}}
         created=c.post("/api/projects",json={"content":d})
         self.assertEqual(created.status_code,201,created.text)
         info=created.json()
@@ -98,9 +99,12 @@ class DecisionDatabaseTests(unittest.TestCase):
         self.assertEqual(put(d).status_code,409)
         view=c.get(url,headers=dev).json()
         self.assertEqual(view["content"]["answers"]["Q1"],"image2")
-        self.assertTrue(approve(dev,2).json()["developer_approved"])
-        self.assertTrue(approve(client,2).json()["locked"])
-        self.assertEqual(put(d,client,2).status_code,423)
+        from test_portal import review_answers
+        self.assertEqual(approve(dev,2).status_code,409)
+        review_answers(c,url,dev,2,1)
+        self.assertTrue(approve(dev,3).json()["developer_approved"])
+        self.assertTrue(approve(client,3).json()["locked"])
+        self.assertEqual(put(d,client,3).status_code,423)
 
     def remove(self,pid):
         with connect_db() as conn:

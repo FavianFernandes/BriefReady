@@ -1,0 +1,233 @@
+.br-room,
+.br-room form,
+.br-person,
+.br-gates,
+.br-map {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.br-room {
+  font-size: 13px;
+  margin: 16px 0;
+  border-block: 1px solid #284643;
+  padding: 12px 0;
+  color: #c4d8d6;
+}
+.br-room input,
+.br-room button {
+  color: inherit;
+  font: inherit;
+  background: #0a1e1e;
+  border: 1px solid #345353;
+  padding: 8px 10px;
+  border-radius: 6px;
+  max-width: 100%;
+}
+.br-room input {
+  width: 156px;
+}
+.br-room button {
+  cursor: pointer;
+  color: #71ebc4;
+}
+.br-room button:disabled {
+  opacity: 0.55;
+}
+.br-room .on,
+.br-gates b {
+  color: #65eac7;
+}
+.br-person {
+  border-left: 3px solid var(--person);
+  padding: 6px 12px;
+  overflow-wrap: anywhere;
+  gap: 6px;
+}
+.br-person b,
+.br-person small {
+  color: var(--person);
+}
+.br-cursor {
+  position: fixed;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 500;
+  font: bold 12px/1.25 system-ui;
+  background: #061414;
+  padding: 4px;
+  border-radius: 6px;
+  max-width: 108px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.portal-shell [data-editor] {
+  outline: 2px solid var(--person);
+  outline-offset: 3px;
+}
+.portal-shell [data-editor]::before {
+  content: attr(data-editor) " is editing";
+  display: block;
+  color: var(--person);
+  font-size: 13px;
+}
+.br3.br-account,
+.br3.br-guide {
+  margin-block: 16px;
+  padding: 15px;
+}
+.br3.br-account {
+  max-width: 460px;
+}
+.br3 fieldset,
+.br3 input,
+.br3 select,
+.br3 textarea,
+.br-team form,
+.br3 article {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.br3 blockquote {
+  margin: 10px;
+  padding-left: 12px;
+  border-left: 2px solid #487f77;
+}
+.br3 p,
+.br3 label {
+  overflow-wrap: anywhere;
+}
+.br-preview {
+  padding: clamp(16px, 5vw, 64px);
+  margin-block: 16px;
+  color: white;
+  background:
+    radial-gradient(circle at 91% 90%, var(--accent), transparent 44%), #111d29;
+  border-top: 4px solid var(--accent);
+}
+.br-preview strong {
+  display: block;
+  font: inherit;
+  font-size: clamp(26px, 5vw, 52px);
+  line-height: 1.13;
+  max-width: 14ch;
+  margin-block: 18px;
+}
+.br-preview span {
+  background: #fff;
+  color: #111;
+  border-radius: 32px;
+  display: inline-block;
+  padding: 8px 18px;
+}
+.br-guide progress {
+  accent-color: #61e5b4;
+  max-width: 100%;
+}
+.br-gates,
+.br-map {
+  margin-block: 16px;
+  align-items: stretch;
+}
+.br-gates > div,
+.br-map > div,
+.br-before > div {
+  flex: 1 1 130px;
+  min-width: 0;
+  border-radius: 9px;
+  padding: 12px;
+  background: #112c2b;
+  display: grid;
+  gap: 6px;
+  align-content: center;
+}
+.br-gates .pending b {
+  color: #ffcd94;
+}
+.br-map > span {
+  align-self: center;
+  color: #7ee9ca;
+  font-size: 23px;
+}
+.br-map > .active {
+  border: 1px solid #4ccab2;
+}
+.br-before {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.br-before > div:first-child {
+  background: #232a2c;
+}
+.br-diff ins,
+.br-diff del,
+.br-diff small {
+  display: block;
+  overflow-wrap: anywhere;
+  margin: 4px;
+}
+.br-diff del {
+  color: #ffa994;
+}
+.br-diff ins {
+  color: #9bf6cf;
+  text-decoration: none;
+}
+.portal-shell .iq-timeline {
+  border-left: 1px solid #34645a;
+  margin-left: 6px;
+  padding-left: 16px;
+}
+.portal-shell .iq-timeline-item {
+  position: relative;
+  overflow: visible;
+}
+.iq-timeline-item::before {
+  content: "";
+  position: absolute;
+  top: 22px;
+  left: -22px;
+  width: 10px;
+  height: 10px;
+  border-radius: 100%;
+  background: #518880;
+}
+.iq-timeline-item.current::before {
+  background: #63eec7;
+  box-shadow: 0 0 8px #63eec7;
+}
+@media (max-width: 640px) {
+  .br-before {
+    grid-template-columns: 1fr;
+  }
+  .br-map {
+    flex-direction: column;
+  }
+  .br-map > div {
+    flex-basis: auto;
+  }
+  .br-map > span {
+    transform: rotate(90deg);
+  }
+  .br-room form {
+    width: 100%;
+  }
+  .br-person {
+    max-width: 100%;
+  }
+  .portal-shell .portal-online-users {
+    max-width: 190px;
+    overflow: auto;
+  }
+}
+@media print {
+  .br-room,
+  .br-cursor {
+    display: none;
+  }
+}

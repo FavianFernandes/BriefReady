@@ -78,6 +78,7 @@ def export(data):
             ["Project ID", data["project_id"]],
             ["Revision", data["revision"]],
             ["Generated (UTC)", data["generated_at"]],
+            *[[a["label"]+" · "+a["name"], a["at"]] for a in data.get("representatives",[])],
             *[[a["actor"] + " approved", a["at"]] for a in data["approvals"]],
         ],
         [26, 76],

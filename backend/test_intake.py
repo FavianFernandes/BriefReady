@@ -1,5 +1,4 @@
 import unittest
-from pathlib import Path
 from io import BytesIO
 from zipfile import ZipFile
 from fastapi.testclient import TestClient
@@ -35,7 +34,6 @@ class TestIntake(unittest.TestCase):
         self.assertEqual(self.upload("a.docx",buf.getvalue())["text"], "Build a site")
 
     def test_pdf(self):
-        import pypdfium2 as pdfium
         # A minimal text-only PDF with its own cross-reference table.
         stream=b"BT /F1 16 Tf 20 60 Td (Build a site) Tj ET"
         parts=[b"<< /Type /Catalog /Pages 2 0 R >>",b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -61,3 +59,13 @@ class TestIntake(unittest.TestCase):
         buf=BytesIO()
         im.save(buf,"JPEG")
         self.assertIn("bakery", self.upload("a.jpeg",buf.getvalue())["text"].lower())
+
+    def test_scanned_pdf(self):
+        from PIL import Image,ImageDraw,ImageFont
+        im=Image.new("RGB",(900,200),"white")
+        ImageDraw.Draw(im).text((20,40),"Build a bakery website",font=ImageFont.load_default(size=48),fill="black")
+        buf=BytesIO()
+        im.save(buf,"PDF")
+        res=self.upload("scan.pdf",buf.getvalue())
+        self.assertIn("bakery",res["text"].lower())
+        self.assertIn("OCR",str(res["warnings"]))

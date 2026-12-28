@@ -1,6 +1,7 @@
 """Review and publish immutable, deliberately limited execution snapshots."""
 
 from typing import Literal
+import activity
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import Field
@@ -55,6 +56,9 @@ def readiness(project_id: UUID, token: str = auth):
         row, _ = get_project_row(conn, project_id, token)
         c = normalized(row)
         result = assess(row, c, history(conn, project_id))
+        result["signers"] = activity.signers(conn,project_id,row["revision"])
+        result["blockers"].extend(activity.pending(conn,row))
+        result["ready"]=not result["blockers"]
         result["impact"] = (
             impact(normalized(snapshot(conn, project_id, row["revision"] - 1)), c)
             if row["revision"] > 1
@@ -193,6 +197,8 @@ def review(project_id: UUID, data: Review, token: str = auth):
                     422, "Check the project size, requirement and deliverable limits."
                 ) from None
             after = index(result["report"]["requirements"])[rid]
+        left,right=activity.fields(c),activity.fields(result)
+        activity.reserved(conn,row,"developer",None,[k for k in left.keys()|right.keys() if left.get(k)!=right.get(k)])
         trace = dict(
             requirement_id=rid,
             before=before,
@@ -271,6 +277,8 @@ def package(conn, row):
         ],
         decisions=checks["decisions"],
         open_items=checks["open_items"],
+        representatives=[dict(label=s["label"],name=s["person"],at=s["signed_at"].isoformat())
+                         for s in activity.signers(conn,pid,row["revision"]) if s["signed_at"]],
         approvals=[
             dict(actor=a["actor"], at=a["created_at"].isoformat()) for a in approvals
         ],

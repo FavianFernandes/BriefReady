@@ -10,6 +10,13 @@ from test_portal import demo_content
 from database import initialize_database, connect_db
 
 
+def ready_fixture():
+    c=demo_content()
+    c["execution"]={"criteria":{"D1":"Booking succeeds."}}
+    c["report"]["questions"][0]["priority"]="medium"
+    return c
+
+
 def png():
     buf = BytesIO()
     Image.new("RGBA", (1600, 80), (255, 0, 0, 120)).save(buf, "PNG")
@@ -46,7 +53,7 @@ class Workspace(unittest.TestCase):
         self.url, self.dev, self.client = self.create()
 
     def create(self):
-        result = self.c.post("/api/projects", json={"content": demo_content()})
+        result = self.c.post("/api/projects", json={"content": ready_fixture()})
         self.assertEqual(result.status_code, 201)
         d = result.json()
         pid = d["project"]["id"]

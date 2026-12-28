@@ -548,7 +548,7 @@ class ProjectTests(unittest.TestCase):
         self.put(c, 1)
         for h in (self.dev, self.client):
             self.assertEqual(
-                self.post("/approve", dict(expected_revision=2), h).status_code, 200
+                self.post("/approve", dict(expected_revision=2), h).status_code, 409
             )
         self.assertFalse(self.get("/readiness").json()["ready"])
         self.assertEqual(

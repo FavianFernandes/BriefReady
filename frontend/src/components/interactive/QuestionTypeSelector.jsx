@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Plus, SlidersHorizontal, X } from "lucide-react";
 import { CONTROL_NEEDS_OPTIONS, CONTROL_REF_KIND } from "../../services/portalApi";
 
-export const CONTROL_TYPE_OPTIONS = [
+const CONTROL_TYPE_OPTIONS = [
   { value: "text", label: "Free Text" },
   { value: "yes_no", label: "Yes / No" },
   { value: "single", label: "Single Choice" },

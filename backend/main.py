@@ -1,4 +1,7 @@
 import os
+import activity, live, team, alerts
+from starlette.background import BackgroundTasks
+from uuid import UUID
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,7 +23,7 @@ from intake import router as intake_router
 app = FastAPI(
     title="BriefReady API",
     description="Evidence-based project requirement analysis",
-    version="0.3.0"
+    version="0.4.0"
 )
 
 
@@ -42,9 +45,13 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=local_origins + frontend_origins,
     allow_methods=["GET", "POST", "PUT", "DELETE"],
-    allow_headers=["Content-Type", "Authorization", "X-Image-Label"]
+    allow_headers=["Content-Type", "Authorization", "X-Image-Label","X-File-Name","X-Participant","X-Display-Name"]
 )
 
+app.state.origins=local_origins+frontend_origins
+app.websocket("/api/projects/{project_id}/live")(live.live)
+app.include_router(team.router)
+app.include_router(alerts.router)
 app.include_router(privacy_router)
 app.include_router(access_router)
 app.include_router(release_router)
@@ -56,7 +63,30 @@ app.include_router(interactive_router)
 
 @app.middleware("http")
 async def protect_project_responses(request, call_next):
-    response = await call_next(request)
+    events=[]
+    outgoing=alerts.pending.set(events)
+    identity=activity.identity.set(activity.participant(request))
+    actor=activity.actor.set(None)
+    try:
+        response = await call_next(request)
+    finally:
+        alerts.pending.reset(outgoing)
+        activity.identity.reset(identity)
+        activity.actor.reset(actor)
+    pid=request.path_params.get("project_id")
+    if pid and request.method in ("POST","DELETE","PUT") and response.status_code<300:
+        path=request.url.path.rstrip("/")
+        # Presence, inbox reads and previews cannot trigger refresh loops.
+        if path.endswith("/presence"):
+            if response.headers.get("X-Room-Changed"):
+                await live.broadcast(UUID(str(pid)),{"type":"people"})
+        elif not path.endswith(("/read","/impact","/alerts")):
+            await live.broadcast(UUID(str(pid)),{"type":"refresh"})
+            if events and (os.getenv("SMTP_HOST") or os.getenv("VAPID_PRIVATE_KEY")):
+                tasks=BackgroundTasks()
+                if response.background: tasks.add_task(response.background)
+                tasks.add_task(alerts.deliver,*events[-1])
+                response.background=tasks
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"

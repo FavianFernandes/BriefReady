@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight } from "lucide-react";
 
 const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
@@ -32,13 +32,13 @@ function formatReadableDate(ymd) {
 
 export default function DeadlineCalendar({ value = "", disabled = false, onChange, onFocusField }) {
   const isValidDate = /^\d{4}-\d{2}-\d{2}$/.test(String(value || ""));
-  const initialDate = useMemo(() => {
+  const [initialDate] = useState(() => {
     if (isValidDate) {
       const [y, m, d] = value.split("-").map(Number);
       return new Date(y, m - 1, d);
     }
     return new Date();
-  }, [isValidDate, value]);
+  });
 
   const [viewYear, setViewYear] = useState(initialDate.getFullYear());
   const [viewMonth, setViewMonth] = useState(initialDate.getMonth());

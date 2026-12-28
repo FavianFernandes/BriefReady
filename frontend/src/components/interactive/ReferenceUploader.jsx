@@ -15,7 +15,8 @@ import {
   isValidHexColor,
   uploadProjectImage,
 } from "../../services/portalApi";
-import PrivateImage, { isPrivateAssetValue } from "./PrivateImage";
+import PrivateImage from "./PrivateImage";
+import {isPrivateAssetValue} from "../../services/portalApi";
 
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_MEGAPIXELS = 8_000_000;

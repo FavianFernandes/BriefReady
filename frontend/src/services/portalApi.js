@@ -1,3 +1,4 @@
+import {memberHeaders} from "./member";
 export const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 
 const VALID_REQ_STATUS = new Set(["confirmed", "unclear", "missing"]);
@@ -45,6 +46,7 @@ export class PortalApiError extends Error {
 
 function extractDetail(data) {
   if (!data) return "";
+  if(data.detail?.message)return data.detail.message;
   if (typeof data.detail === "string") return data.detail;
   if (Array.isArray(data.detail)) {
     return data.detail
@@ -90,7 +92,7 @@ function friendlyStatusMessage(status, detail) {
 }
 
 async function requestJson(path, { method = "GET", token = "", body = undefined } = {}) {
-  const headers = {};
+  const headers = memberHeaders();
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
@@ -165,7 +167,7 @@ export async function uploadProjectImage(
     `${API_URL}/api/projects/${encodeURIComponent(projectId)}/images?${params}`,
     {
       method: "POST",
-      headers: {
+      headers: { ...memberHeaders(),
         Authorization: `Bearer ${token}`,
         "Content-Type": file.type,
         "X-Image-Label": encodeURIComponent(label),
@@ -198,7 +200,7 @@ export async function fetchProjectImage(
   const response = await fetch(
     `${API_URL}/api/projects/${encodeURIComponent(projectId)}/images/${encodeURIComponent(imageId)}`,
     {
-      headers: {
+      headers: { ...memberHeaders(),
         Authorization: `Bearer ${token}`,
       },
       signal,
@@ -689,8 +691,7 @@ export function sanitizeContentForSave(content) {
           if (options.length >= 20) break;
         }
         if (options.length < 2) {
-          controls[qid] = { type: "text", options: [], required };
-          return;
+          throw new PortalApiError("Add at least two valid options or matching references for "+qid+" before saving.",422);
         }
       }
       controls[qid] = { type, options, required };
@@ -764,4 +765,8 @@ export function createStarterPolls() {
       selected_option: null,
     },
   ];
+}
+
+export function isPrivateAssetValue(value) {
+  return /^asset:[a-zA-Z0-9_-]+$/.test(String(value || "").trim());
 }

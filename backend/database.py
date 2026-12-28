@@ -112,6 +112,7 @@ def initialize_database():
     """Create the schema without deleting or replacing existing projects."""
     with connect_db() as conn:
         conn.execute(SCHEMA)
+        conn.execute(Path(__file__).with_name("team_schema.sql").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
