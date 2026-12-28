@@ -170,7 +170,15 @@ def validate_extraction(result, original_request, allowed_statuses=None,
             if not item.evidence or not item.evidence.strip():
                 raise AnalysisError("Missing source evidence.")
             if item.evidence not in original_request:
-                raise AnalysisError("Source quotation does not match.")
+                # Restore the literal whitespace from a pasted chat or OCR scan.
+                # Match exactly after collapsing whitespace, never paraphrase.
+                needle = " ".join(item.evidence.split())
+                chars = list(re.finditer(r"\s+|\S", original_request))
+                flat = "".join(" " if m[0].isspace() else m[0] for m in chars)
+                start = flat.find(needle)
+                if start < 0:
+                    raise AnalysisError("Source quotation does not match.")
+                item.evidence = original_request[chars[start].start():chars[start+len(needle)-1].end()]
         elif item.evidence is not None:
             raise AnalysisError("Missing requirements cannot contain evidence.")
         if item.status == "confirmed":

@@ -52,7 +52,7 @@ schema = {"requestBody": {"required": True, "content": {
 
 @router.post("/api/extract", response_model=Extraction, openapi_extra=schema)
 async def extract_request(request: Request, response: Response):
-    """Read one TXT, DOCX, text PDF, PNG or JPEG. Review before analysis."""
+    """Read one TXT, CSV, XLSX, DOCX, text PDF, PNG or JPEG. Review before analysis."""
     if request.headers.get("content-type", "").split(";")[0].lower() != "multipart/form-data":
         raise HTTPException(415, "Send one file using multipart/form-data.")
     if slots.locked():
@@ -73,7 +73,7 @@ async def extract_request(request: Request, response: Response):
                 if not file or not file.filename:
                     raise HTTPException(422, "Choose a file.")
                 kind = Path(file.filename).suffix.lower().lstrip(".")
-                if kind not in {"txt", "pdf", "docx", "jpg", "jpeg", "png"}:
+                if kind not in {"txt", "xlsx", "csv", "pdf", "docx", "jpg", "jpeg", "png"}:
                     raise HTTPException(415, "Choose TXT, PDF, DOCX, PNG or JPEG.")
                 data = await file.read(MAX_FILE + 1)
         except (ValueError, KeyError):

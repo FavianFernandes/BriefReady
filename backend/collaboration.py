@@ -1,13 +1,15 @@
 """Project-scoped media, revision history, presence and role inbox."""
 
 from io import BytesIO
-from uuid import UUID, uuid4
+from urllib.parse import unquote
+from uuid import UUID, uuid4, uuid5
 from threading import BoundedSemaphore
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from PIL import Image, ImageOps
 from pydantic import Field
 from psycopg.types.json import Jsonb
 from starlette.concurrency import run_in_threadpool
+from access import referenced_images
 from portal import (
     StrictModel,
     ProjectContent,
@@ -128,11 +130,13 @@ async def upload(
     project_id: UUID,
     request: Request,
     expected_revision: int = Query(ge=1),
-    label: str = Query(min_length=1, max_length=160),
+    label: str = Query(default="Reference", min_length=1, max_length=160),
     token: str = auth,
 ):
     if request.headers.get("content-type") not in ("image/png", "image/jpeg"):
         raise HTTPException(415, "Send raw PNG or JPEG bytes.")
+    if request.headers.get("x-image-label"):
+        label=unquote(request.headers["x-image-label"])
     if not slots.acquire(False):
         raise HTTPException(429, "Try again shortly.")
     try:
@@ -218,6 +222,12 @@ def restore(project_id: UUID, revision: int, data: RevisionRequest, token: str =
             raise HTTPException(
                 409, "This revision is available for review only."
             ) from None
+        assets = referenced_images(content)
+        if assets and conn.execute(
+            "SELECT count(*) AS n FROM br_workspace.images WHERE project_id=%s AND id=ANY(%s)",
+            (project_id, list(assets)),
+        ).fetchone()["n"] != len(assets):
+            raise HTTPException(409, "This revision uses a permanently erased image and is view-only.")
         return save(
             conn,
             project_id,
@@ -243,16 +253,28 @@ def heartbeat(project_id: UUID, data: Visit, token: str = auth):
             "DELETE FROM br_workspace.presence WHERE project_id=%s AND seen < NOW()-interval '45 seconds'",
             (project_id,),
         )
+        field=data.field if can_edit(row,role) else None
+        if field and field not in {q["id"] for q in row["content"]["report"]["questions"]}:
+            field=None
+        # The project row lock serialises claims and content updates.
+        if field and conn.execute("""SELECT 1 FROM br_workspace.presence p
+            WHERE p.project_id=%s AND p.field=%s AND
+            (p.session_id<>%s OR p.role<>%s OR p.link_id IS DISTINCT FROM %s)
+            AND (p.role='developer' OR EXISTS (SELECT 1 FROM br_workspace.links l
+               WHERE l.id=p.link_id AND l.revoked_at IS NULL AND l.expires_at>NOW()))""",
+            (project_id,field,data.session_id,role,row.get("link_id"))).fetchone():
+            field=None
         conn.execute(
-            """INSERT INTO br_workspace.presence VALUES (%s,%s,%s,%s,%s,NOW())
+            """INSERT INTO br_workspace.presence(project_id,role,session_id,name,field,seen,link_id)
+            VALUES (%s,%s,%s,%s,%s,NOW(),%s)
             ON CONFLICT(project_id,role,session_id) DO UPDATE SET name=excluded.name,
-            field=excluded.field,seen=NOW()""",
+            field=excluded.field,seen=NOW() WHERE br_workspace.presence.link_id IS NOT DISTINCT FROM excluded.link_id""",
             (
                 project_id,
                 role,
                 data.session_id,
                 data.name,
-                data.field if can_edit(row, role) else None,
+                field, row.get("link_id"),
             ),
         )
         people = conn.execute(
@@ -263,6 +285,8 @@ def heartbeat(project_id: UUID, data: Visit, token: str = auth):
         if len(people) > 50:
             raise HTTPException(429, "Room full.")
         for person in people:
+            if person["role"]!=role or person["session_id"]!=data.session_id:
+                person["session_id"]=uuid5(project_id, str(person["session_id"]))
             if not can_edit(row, person["role"]):
                 person["field"] = None
         return dict(

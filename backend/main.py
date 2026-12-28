@@ -2,7 +2,12 @@ import os
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, field_validator
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from privacy import AnalyzeRequest, ensure_reviewed, router as privacy_router
+from guards import RequestGuard
+from release import router as release_router
+from access import router as access_router
 from schemas import AnalyzeResponse
 from analyzer import analyze_project, AnalysisError
 from groq import RateLimitError, APIError
@@ -15,7 +20,7 @@ from intake import router as intake_router
 app = FastAPI(
     title="BriefReady API",
     description="Evidence-based project requirement analysis",
-    version="0.1.0"
+    version="0.3.0"
 )
 
 
@@ -32,13 +37,17 @@ frontend_origins = [
     if origin.strip()
 ]
 
+app.add_middleware(RequestGuard)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=local_origins + frontend_origins,
-    allow_methods=["GET", "POST", "PUT"],
-    allow_headers=["Content-Type", "Authorization"]
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Content-Type", "Authorization", "X-Image-Label"]
 )
 
+app.include_router(privacy_router)
+app.include_router(access_router)
+app.include_router(release_router)
 app.include_router(portal_router)
 app.include_router(workspace_router)
 app.include_router(intake_router)
@@ -48,29 +57,19 @@ app.include_router(interactive_router)
 @app.middleware("http")
 async def protect_project_responses(request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith("/api/projects"):
+    if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
     return response
 
 
-class AnalyzeRequest(BaseModel):
-
-    request: str = Field(
-        min_length=1,
-        max_length=12000
-    )
-
-    @field_validator("request")
-    @classmethod
-    def validate_request(cls, value: str) -> str:
-
-        if not value.strip():
-            raise ValueError(
-                "Project request cannot be empty."
-            )
-
-        return value
+@app.exception_handler(RequestValidationError)
+async def safe_errors(request, exc):
+    # Never echo input payloads or provider credentials in validation errors.
+    return JSONResponse(status_code=422, content={"detail": [
+        {"loc": e["loc"], "msg": e["msg"] if e["type"]=="value_error" else "Invalid field", "type":e["type"]}
+        for e in exc.errors()[:20]
+    ]})
 
 
 @app.get("/")
@@ -135,6 +134,7 @@ def analyze(data: AnalyzeRequest):
 
     try:
 
+        ensure_reviewed(data)
         return analyze_project(data.request)
 
     except AnalysisError:

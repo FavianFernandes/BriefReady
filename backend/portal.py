@@ -1,6 +1,5 @@
 """Saved project workspaces, client access and revision-based approval."""
 import hashlib
-import json
 import re
 import secrets
 from contextlib import contextmanager
@@ -73,11 +72,27 @@ class Reference(StrictModel):
 
 def unique_ids(items, group):
     ids = [i.id for i in items]
-    if len(ids) != len(set(ids)) or any(not i.strip() or len(i) > 100 for i in ids):
+    if len(ids) != len(set(ids)) or any(not i.strip() or len(i) > 100 or i in ("__proto__","prototype","constructor") for i in ids):
         raise ValueError(f"{group} must have distinct, nonempty IDs.")
 
  
+class Execution(StrictModel):
+    criteria: dict[str, str] = Field(default_factory=dict, max_length=200)
+    deferred: dict[str, str] = Field(default_factory=dict, max_length=200)
+    dependencies: dict[str, list[str]] = Field(default_factory=dict, max_length=200)
+
+    @model_validator(mode="after")
+    def check(self):
+        for items in (self.criteria,self.deferred):
+            if any(not v.strip() or len(v)>1200 for v in items.values()):
+                raise ValueError("Use 1 to 1200 characters per criterion or deferral reason.")
+        if any(len(v)>30 or k in v or len(set(v))!=len(v) for k,v in self.dependencies.items()):
+            raise ValueError("Use distinct dependencies, excluding the requirement itself.")
+        return self
+
+
 class ProjectContent(StrictModel):
+    execution: Execution = Field(default_factory=Execution)
     title: str = Field(min_length=1, max_length=120)
     report: AnalyzeResponse
     controls: dict[str, Control] = Field(default_factory=dict, max_length=200)
@@ -114,6 +129,8 @@ class ProjectContent(StrictModel):
                for key, value in self.answers.items()):
             raise ValueError("Answers must use existing question IDs, at most 4000 characters each.")
         validate_controls(self, question_ids)
+        if "\\u0000" in self.model_dump_json():
+            raise ValueError("Unsupported control character.")
         if len(self.model_dump_json().encode("utf-8")) > 180000:
             raise ValueError("Project content exceeds 180 KB.")
         return self
@@ -122,13 +139,19 @@ class ProjectContent(StrictModel):
 class ProjectCreate(StrictModel):
     content: ProjectContent
     edit_deadline: AwareDatetime | None = None
+    client_expires_at: AwareDatetime | None = None
 
 
 class RevisionRequest(StrictModel):
     expected_revision: int = Field(ge=1)
 
 
+class AccessRequest(StrictModel):
+    reason: str = Field(default="",max_length=1000)
+
+
 class ProjectUpdate(RevisionRequest):
+    session_id: UUID | None = None
     content: ProjectContent
 
 
@@ -147,6 +170,7 @@ class ProjectView(StrictModel):
     edit_deadline: AwareDatetime | None
     editing_expired: bool
     access_requested: bool
+    access_reason: str | None = None
     can_edit: bool
     created_at: AwareDatetime
     updated_at: AwareDatetime
@@ -211,11 +235,25 @@ def db_transaction():
 
 
 def get_project_row(conn, project_id, token, for_update=False):
+    # Hold a shared lock through reads so revocation and deletion serialize
+    # against every authenticated operation, including images and history.
     sql = "SELECT * FROM briefready_projects WHERE id = %s"
     if for_update:
         sql += " FOR UPDATE"
+    else:
+        sql += " FOR SHARE"
     row = conn.execute(sql, (project_id,)).fetchone()
-    role = project_role(row, token) if row else None
+    role = None
+    if row and project_role(row, token) == "developer":
+        role = "developer"
+    elif row:
+        link = conn.execute(
+            """SELECT id FROM br_workspace.links WHERE project_id=%s AND kind='client'
+           AND token_hash=%s AND revoked_at IS NULL AND expires_at>clock_timestamp()""",
+            (project_id,token_hash(token))).fetchone()
+        if link:
+            role = "client"
+            row["link_id"] = link["id"]
     if role is None:
         # Same response for absent projects and wrong project tokens.
         raise HTTPException(404, "Project not found or access denied.")
@@ -266,6 +304,7 @@ def project_view(row, role):
         "edit_deadline": row["edit_deadline"],
         "editing_expired": is_expired(row),
         "access_requested": row["access_requested"],
+        "access_reason": row.get("access_reason"),
         "can_edit": can_edit(row, role),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -314,6 +353,8 @@ def changed_sections(old, new):
             if before.get(item_id) != after.get(item_id):
                 operation = "added" if item_id not in before else "removed" if item_id not in after else "updated"
                 changes.append(f"{label} {item_id} {operation}")
+    if old.get("execution") != new.get("execution"):
+        changes.append("Execution criteria, deferrals or dependencies updated")
     # A change in list ordering is also a document change.
     return changes or ["Project content updated"]
 
@@ -323,6 +364,7 @@ def create_project(data: ProjectCreate):
     if any(r.kind == "image" and r.value.startswith("asset:") for r in data.content.references):
         raise HTTPException(422, "Create the project before uploading private images.")
     validate_deadline(data.edit_deadline)
+    validate_deadline(data.client_expires_at)
     project_id = uuid4()
     owner_token = secrets.token_urlsafe(32)
     client_token = secrets.token_urlsafe(32)
@@ -338,6 +380,10 @@ def create_project(data: ProjectCreate):
             (project_id, token_hash(owner_token), token_hash(client_token),
              Jsonb(content), data.edit_deadline),
         ).fetchone()
+        conn.execute("""INSERT INTO br_workspace.links
+            (id,project_id,token_hash,kind,label,expires_at)
+            VALUES(%s,%s,%s,'client','Original client',coalesce(%s,NOW()+interval '30 days'))""",
+            (project_id,project_id,token_hash(client_token),data.client_expires_at))
         record_activity(conn, project_id, "developer", "project_created", 1)
         return {
             "project": project_view(row, "developer"),
@@ -373,23 +419,36 @@ def update_project(project_id: UUID, data: ProjectUpdate, token: str = Depends(r
         controls = old.get("controls", {})
         if controls and "controls" not in data.content.model_fields_set:
             raise HTTPException(409, "Please update your app and reload before saving interactive questions.")
+        before = ProjectContent.model_validate(old).model_dump(mode="json")
+        if "execution" not in data.content.model_fields_set:
+            content["execution"] = before["execution"]
         if role == "client":
-            original = {q["id"]: q for q in old["report"]["questions"]}
-            current = {q["id"]: q for q in content["report"]["questions"]}
-            for key in original:
-                if controls.get(key) != content["controls"].get(key) or (
-                    key in controls and current.get(key) != original[key]
-                ):
-                    raise HTTPException(403, "Only the developer can change existing interactive questions.")
-            bound = {option for c in controls.values() for option in c.get("options", [])}
-            prior_refs = {r["id"]: r for r in old["references"]}
-            next_refs = {r["id"]: r for r in content["references"]}
-            if any(prior_refs.get(k) != next_refs.get(k) for k in bound if k in prior_refs):
-                raise HTTPException(403, "Add a new reference instead of replacing an existing poll option.")
-            if any(c["required"] for k,c in content["controls"].items() if k not in original):
-                raise HTTPException(403, "Only the developer can require answers.")
-        if content == {"controls": {}, **old}:
+            # A client may respond, vote and contribute new examples. Scope
+            # definitions and existing references remain developer-controlled.
+            def fixed(c):
+                return (c["title"],c["report"],c["controls"],c["execution"],
+                        [dict(p,selected_option=None) for p in c["polls"]])
+            refs={r["id"]:r for r in content["references"]}
+            if fixed(before)!=fixed(content) or any(refs.get(r["id"])!=r for r in before["references"]):
+                raise HTTPException(403,"Clients can answer, vote and add new references only.")
+        changed = [key for key in before["answers"].keys() | content["answers"].keys()
+                   if before["answers"].get(key)!=content["answers"].get(key)]
+        if changed and conn.execute("""SELECT 1 FROM br_workspace.presence
+            WHERE project_id=%s AND field=ANY(%s) AND seen>NOW()-interval '45 seconds'
+              AND (session_id IS DISTINCT FROM %s OR role<>%s OR link_id IS DISTINCT FROM %s)
+              AND (role='developer' OR EXISTS (SELECT 1 FROM br_workspace.links l
+                  WHERE l.id=link_id AND l.revoked_at IS NULL AND l.expires_at>NOW()))
+              LIMIT 1""",(project_id,changed,data.session_id,role,row.get("link_id"))).fetchone():
+            raise HTTPException(423,"Another participant is editing this answer. Wait for them to finish, then refresh.")
+        if content == before:
             return project_view(row, role)
+        if role=="developer":
+            from intelligence import invalidate_obsolete
+            invalidate_obsolete(before,content)
+        try:
+            ProjectContent.model_validate(content)
+        except ValueError:
+            raise HTTPException(422,"Project exceeds size limit.") from None
         changes = changed_sections(row["content"], content)
         updated = conn.execute(
             """
@@ -463,7 +522,7 @@ def approve_project(project_id: UUID, data: RevisionRequest, token: str = Depend
 
 
 @router.post("/{project_id}/request-access", response_model=ProjectView)
-def request_access(project_id: UUID, token: str = Depends(require_token)):
+def request_access(project_id: UUID, data: AccessRequest | None = None, token: str = Depends(require_token)):
     with db_transaction() as conn:
         row, role = get_project_row(conn, project_id, token, for_update=True)
         if role != "client":
@@ -473,10 +532,10 @@ def request_access(project_id: UUID, token: str = Depends(require_token)):
         if not row["access_requested"]:
             row = conn.execute(
                 """
-                UPDATE briefready_projects SET access_requested = TRUE, updated_at = NOW()
+                UPDATE briefready_projects SET access_requested = TRUE, access_reason = %s, updated_at = NOW()
                 WHERE id = %s RETURNING *
                 """,
-                (project_id,),
+                (data.reason if data else None,project_id),
             ).fetchone()
             record_activity(conn, project_id, role, "access_requested", row["revision"])
         return project_view(row, role)
@@ -492,7 +551,7 @@ def reopen_project(project_id: UUID, data: ReopenRequest, token: str = Depends(r
         updated = conn.execute(
             """
             UPDATE briefready_projects
-            SET locked = FALSE, access_requested = FALSE, edit_deadline = %s,
+            SET locked = FALSE, access_requested = FALSE, access_reason = NULL, edit_deadline = %s,
                 developer_approved_revision = NULL, client_approved_revision = NULL,
                 revision = revision + 1, updated_at = NOW()
             WHERE id = %s

@@ -1,3 +1,4 @@
+import PrivacyReview from "./components/PrivacyReview";
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -37,8 +38,8 @@ const RIGHT_CHAIN = buildChainLinks([512, 54], [830, 358], 28);
 const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 const EXTRACT_URL = `${API_URL}/api/extract`;
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
-const ALLOWED_UPLOAD_EXTS = new Set(["txt", "docx", "pdf", "png", "jpg", "jpeg"]);
-const ACCEPT_ATTR = ".txt,.docx,.pdf,.png,.jpg,.jpeg";
+const ALLOWED_UPLOAD_EXTS = new Set(["txt", "xlsx", "csv", "docx", "pdf", "png", "jpg", "jpeg"]);
+const ACCEPT_ATTR = ".txt,.xlsx,.csv,.docx,.pdf,.png,.jpg,.jpeg";
 const exampleRequest =
   "Build a modern restaurant website with online ordering. We will provide the menu. Need it ASAP.";
 
@@ -382,7 +383,7 @@ function App() {
     const ext = file.name.split(".").pop()?.toLowerCase() || "";
     if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
       setExtractError(
-        `Unsupported file type (.${ext || "unknown"}). Please upload TXT, DOCX, PDF, PNG, JPG, or JPEG.`
+        `Unsupported file type (.${ext || "unknown"}). Please upload TXT, XLSX, CSV, DOCX, PDF, PNG, JPG, or JPEG.`
       );
       return;
     }
@@ -478,13 +479,19 @@ function App() {
     setIsDragOver(false);
   };
 
-  const analyse = async () => {
+  const [reviewText,setReviewText]=useState(null);
+  const analyse = () => {
     if (loading) return;
     if (!request.trim()) {
       setError("Please enter a client request before starting the analysis.");
       inputRef.current?.focus();
       return;
     }
+    if(!extracting) setReviewText(request.trim());
+  };
+  const sendReviewed = async (approvedText,reviewed_sha256) => {
+    setReviewText(null);
+    setRequest(approvedText);
     setLoading(true);
     setError("");
     setShowStudio(false);
@@ -502,7 +509,7 @@ function App() {
             "Content-Type": "application/json"
           },
           body: JSON.stringify({
-            request: request.trim()
+            request: approvedText, reviewed_sha256
           })
         });
       } catch {
@@ -525,13 +532,13 @@ function App() {
         );
       }
 
-      setSubmittedRequest(request.trim());
+      setSubmittedRequest(approvedText);
       setEditingReqId(null);
       setIsAddingReq(false);
       setNewReqDraft({ title: "", status: "unclear", category: "feature", reason: "" });
       setResult({
         ...data,
-        original_request: data.original_request || request.trim(),
+        original_request: data.original_request || approvedText,
         requirements: (data.requirements || []).map((req, idx) => {
           const userAdded = Boolean(req.isUserAdded || req.source === "user");
           return {
@@ -1232,6 +1239,7 @@ function App() {
   if (activePage === "project" && projectRoute) {
     return (
       <ProjectDashboard
+        key={projectRoute.projectId+projectRoute.token}
         projectId={projectRoute.projectId}
         token={projectRoute.token}
         onBackHome={goHome}
@@ -1601,7 +1609,7 @@ function App() {
             <div className="upload-block">
               <div className="upload-label-row">
                 <span className="upload-section-label">UPLOAD CLIENT BRIEF / DOCUMENT</span>
-                <span className="upload-formats-hint">TXT · DOCX · PDF · PNG · JPG · JPEG (Max 5 MB)</span>
+                <span className="upload-formats-hint">TXT · XLSX · CSV · DOCX · PDF · PNG · JPG · JPEG (Max 5 MB)</span>
               </div>
 
               <input
@@ -1696,6 +1704,7 @@ function App() {
                 </div>
               )}
             </div>
+            {reviewText && <PrivacyReview text={reviewText} onSend={sendReviewed} onCancel={()=>setReviewText(null)}/>}
             <label htmlFor="request-input">ORIGINAL CLIENT MESSAGE</label>
             <textarea
               ref={inputRef}
@@ -1752,7 +1761,7 @@ function App() {
                 </>
               )}
             </button>
-            <div className="intake-footnote"><ShieldCheck size={13}/> Analysis is generated using the connected BriefReady API.</div>
+            <div className="intake-footnote"><ShieldCheck size={13}/> Review and redact your text before sending it to Groq.</div>
           </div>
         </div>
       </section>

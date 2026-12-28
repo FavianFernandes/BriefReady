@@ -92,6 +92,9 @@ def parse(kind, data):
     warnings = []
     if kind == "txt":
         text = data.decode("utf-8-sig")
+    elif kind in ("xlsx","csv"):
+        from sheet_reader import read_sheet
+        text=read_sheet(kind,data,warnings,check)
     elif kind == "pdf":
         text = pdf(data, warnings)
     elif kind == "docx":
@@ -106,7 +109,7 @@ def parse(kind, data):
 
 if __name__ == "__main__":
     kind = sys.argv[1]
-    if sys.platform.startswith("linux") and kind in ("pdf","docx"):
+    if sys.platform.startswith("linux") and kind in ("pdf","docx","xlsx","csv","txt"):
         import resource
         resource.setrlimit(resource.RLIMIT_AS, (320*1024**2,)*2)
     try:

@@ -1,3 +1,5 @@
+import {API_URL} from "../services/portalApi";
+import ExecutionPanel from "./ExecutionPanel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
@@ -12,7 +14,6 @@ import {
   ClipboardList,
   Clock,
   FileText,
-  History,
   Layers3,
   Lock,
   Palette,
@@ -139,9 +140,9 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   const [collapsedReqIds, setCollapsedReqIds] = useState(() => new Set());
   const [suggestedTypes, setSuggestedTypes] = useState({});
 
-  const sessionIdRef = useRef(crypto.randomUUID());
-  const activeFieldRef = useRef(null);
-  const presenceBusyRef = useRef(false);
+  const [sessionId] = useState(()=>crypto.randomUUID());
+  const [activeField,setActiveField]=useState(null);
+
   const [unreadCount, setUnreadCount] = useState(0);
   const [showActivity, setShowActivity] = useState(false);
   const [toasts, setToasts] = useState([]);
@@ -236,11 +237,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
       saveTimerRef.current = null;
     }
   };
-  const jumpTo = (id) => {
-    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
-
-  const performSave = useCallback(async (overrideRevision = null, overrideContent = null) => {
+  const performSave = useCallback(async function performSave(overrideRevision = null, overrideContent = null) {
     clearAutosaveTimer();
     const currentProject = projectRef.current;
     const payloadContent = overrideContent || draftRef.current;
@@ -260,7 +257,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     const savePromise = (async () => {
       try {
         const saved = await updateProject(projectId, token, {
-          expectedRevision,
+          expectedRevision, sessionId,
           content: payloadContent,
         });
 
@@ -321,7 +318,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
     inFlightSaveRef.current = savePromise;
     return savePromise;
-  }, [projectId, token, pushToast]);
+  }, [projectId, token, pushToast,sessionId]);
 
   const applyDraftChange = useCallback((updater) => {
     const currentProject = projectRef.current;
@@ -501,22 +498,22 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
   // PHASE 4: Real-time participant presence
   useEffect(() => {
-    if (!project || !token) return undefined;
+    if (!project?.role || !token) return undefined;
 
     let stopped = false;
     let timer;
 
     const heartbeat = async () => {
       if (stopped || document.visibilityState !== "visible") return;
-      if (presenceBusyRef.current) return;
 
-      presenceBusyRef.current = true;
+
+
 
       try {
         const response = await sendPresence(projectId, token, {
-          session_id: sessionIdRef.current,
+          session_id: sessionId,
           name: project.role === "developer" ? "Developer" : "Client",
-          field: activeFieldRef.current,
+          field: activeField,
         });
 
         if (!stopped) {
@@ -526,9 +523,17 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
           }
         }
       } catch (error) {
-        console.warn("Presence failed:", error.message);
+        if(!stopped && [401,403,404].includes(error.status)){
+          stopped=true;
+          clearAutosaveTimer();
+          setLoadError("Access to this project has ended. Ask the developer for a new link.");
+          setProject(null);
+          setDraft(null);
+          draftRef.current=null;
+          projectRef.current=null;
+        }
       } finally {
-        presenceBusyRef.current = false;
+
 
         if (!stopped) {
           timer = setTimeout(heartbeat, 15000);
@@ -536,7 +541,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
       }
     };
 
-    heartbeat();
+    timer=setTimeout(heartbeat,100);
 
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
@@ -552,7 +557,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [projectId, token, project?.role]);
+  }, [projectId, token, project?.role, activeField,sessionId]);
 
   
   // PHASE 4: Fetch collaboration notifications (real unread inbox)
@@ -722,6 +727,13 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
         return;
       }
 
+      const check=await fetch(API_URL+"/api/projects/"+encodeURIComponent(projectId)+"/readiness",{headers:{Authorization:"Bearer "+token},cache:"no-store"});
+      if(!check.ok) throw new Error("Could not check readiness. Refresh before approving.");
+      const readiness=await check.json();
+      if(readiness.blockers.some(b=>!["approval","lock"].includes(b.code))){
+        setActiveTab("execution");
+        throw new Error("Resolve the readiness items before approval.");
+      }
       const updated = await approveProject(projectId, token, revisionToApprove);
       syncServerProject(updated, true);
       pushToast(
@@ -743,7 +755,9 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     setActionBusy("request-access");
     setActionError("");
     try {
-      const updated = await requestAccess(projectId, token);
+      const reason=window.prompt("What would you like to change? (optional)","");
+      if(reason===null)return;
+      const updated = await requestAccess(projectId, token,reason);
       syncServerProject(updated, false);
       pushToast("Access request sent to the developer.", "ok");
       drainActivity(false).catch(() => {});
@@ -1199,6 +1213,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   }
 
   const canEdit = Boolean(project.can_edit);
+  const canDefine=canEdit && project.role==="developer";
   const myApproved =
     project.role === "developer" ? project.developer_approved : project.client_approved;
 
@@ -1239,7 +1254,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                   <Users size={12} /> {participants.length} online
                 </span>
                 {participants.map((p) => {
-                  const isSelf = p.session_id === sessionIdRef.current;
+                  const isSelf = p.session_id === sessionId;
                   const initials = String(p.name || p.role || "?")
                     .split(/\s+/)
                     .map((part) => part[0])
@@ -1514,7 +1529,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
               {project.access_requested && (
                 <span className="portal-state-pill access">
-                  <Bell size={12} /> Client requested access
+                  <Bell size={12} /> Client requested access {project.access_reason && " · "+project.access_reason}
                 </span>
               )}
             </div>
@@ -1614,32 +1629,34 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
             },
             { id: "inspiration", label: `Inspiration Board (${draft.references?.length || 0})` },
             { id: "deliverables", label: `Deliverables (${stats.delTotal})` },
+            { id: "execution", label: "Readiness & access" },
             { id: "history", label: "History & Approval" },
           ].map((tab) => (
             <button
               key={tab.id}
               type="button"
               className={activeTab === tab.id ? "active" : ""}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => { setActiveField(null);setActiveTab(tab.id); }}
             >
               {tab.label}
             </button>
           ))}
         </nav>
 
+        {activeTab === "execution" && <ExecutionPanel project={project} token={token}
+          saved={saveState==="saved"&&!remoteUpdateNotice&&!actionBusy}
+          onSync={(updated)=>{if(!isDirtyRef.current && updated.revision>=projectRef.current.revision) syncServerProject(updated,true); else setRemoteUpdateNotice(true);}}/>}
         {/* 1. Overview */}
         {activeTab === "overview" && (
           <section className="portal-card" id="pd-overview">
             <div className="portal-title-row">
-              {canEdit ? (
+              {canDefine ? (
                 <input
                   type="text"
                   className="portal-title-input"
                   maxLength={120}
                   value={draft.title}
-                  onFocus={() => {
-                    activeFieldRef.current = "title";
-                  }}
+
                   onChange={(e) =>
                     applyDraftChange((next) => {
                       next.title = e.target.value;
@@ -1753,7 +1770,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
           <section className="portal-card" id="pd-requirements">
             <div className="portal-card-head">
               <h2><Target size={18} /> Requirements</h2>
-              {canEdit && (
+              {canDefine && (
                 <button
                   type="button"
                   className="portal-btn secondary small"
@@ -1795,7 +1812,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               </div>
             </div>
 
-          {isAddingReq && canEdit && (
+          {isAddingReq && canDefine && (
             <div className="portal-inline-form">
               <div className="portal-inline-grid">
                 <input
@@ -1868,7 +1885,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               const showEvidence = openEvidenceIds.has(r.id);
               return (
                 <div className="portal-row" key={r.id}>
-                  {isEditing && canEdit ? (
+                  {isEditing && canDefine ? (
                     <div className="portal-inline-form full">
                       <div className="portal-inline-grid">
                         <input
@@ -1984,7 +2001,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                           </div>
                         )}
                       </div>
-                      {canEdit && (
+                      {canDefine && (
                         <div className="portal-row-actions">
                           <button
                             type="button"
@@ -2025,7 +2042,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
           <section className="portal-card">
             <div className="portal-card-head">
               <h2><FileText size={18} /> Project Brief</h2>
-              {canEdit && (
+              {canDefine && (
                 <button
                   type="button"
                   className="portal-btn secondary small"
@@ -2037,7 +2054,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               )}
             </div>
 
-            {isAddingBrief && canEdit && (
+            {isAddingBrief && canDefine && (
               <div className="portal-inline-form">
                 <input
                   type="text"
@@ -2086,7 +2103,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                   <div className="portal-brief-head">
                     <label>{b.label}</label>
                     <div className="portal-brief-controls">
-                      {canEdit ? (
+                      {canDefine ? (
                         <>
                           <select
                             value={b.status === "confirmed" ? "confirmed" : "to_be_confirmed"}
@@ -2122,7 +2139,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                       )}
                     </div>
                   </div>
-                  {canEdit ? (
+                  {canDefine ? (
                     <textarea
                       rows={2}
                       value={b.value ?? ""}
@@ -2145,7 +2162,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
           <section className="portal-card">
             <div className="portal-card-head">
               <h2><ClipboardList size={18} /> Deliverables</h2>
-              {canEdit && (
+              {canDefine && (
                 <button
                   type="button"
                   className="portal-btn secondary small"
@@ -2156,7 +2173,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               )}
             </div>
 
-            {canEdit && (
+            {canDefine && (
               <div className="portal-add-bar">
                 <input
                   type="text"
@@ -2183,7 +2200,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
             ) : (
               draft.report.checklist.map((item) => (
                 <div className="portal-del-row" key={item.id}>
-                  {editingDelId === item.id && canEdit ? (
+                  {editingDelId === item.id && canDefine ? (
                     <div className="portal-add-bar full">
                       <input
                         type="text"
@@ -2220,7 +2237,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                         <input
                           type="checkbox"
                           checked={Boolean(item.checked)}
-                          disabled={!canEdit}
+                          disabled={!canDefine}
                           onChange={() =>
                             applyDraftChange((next) => {
                               next.report.checklist = next.report.checklist.map((c) =>
@@ -2232,7 +2249,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                         />
                         <span className={item.checked ? "is-done" : ""}>{item.text}</span>
                       </label>
-                      {canEdit && (
+                      {canDefine && (
                         <div className="portal-row-actions compact">
                           <button
                             type="button"
@@ -2277,7 +2294,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
         <section className="portal-card" id="pd-questions">
           <div className="portal-card-head">
             <h2><CircleHelp size={18} /> Interactive Decisions &amp; Questions</h2>
-            {canEdit && (
+            {canDefine && (
               <button
                 type="button"
                 className="portal-btn secondary small"
@@ -2289,7 +2306,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
             )}
           </div>
 
-          {isAddingQ && canEdit && (
+          {isAddingQ && canDefine && (
             <div className="portal-inline-form">
               <textarea
                 rows={2}
@@ -2332,14 +2349,15 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               const prio = normalizePriority(q.priority);
               const ans = draft.answers?.[q.id] ?? "";
               const ctrl = draft.controls?.[q.id] || {
-                type: suggestedTypes[q.id] || "text",
+                type: "text",
                 options: [],
                 required: false,
               };
               const isAnswered = String(ans).trim().length > 0;
+              const editor=participants.find(p=>p.session_id!==sessionId && p.field===q.id);
               return (
                 <div className={`portal-q-card ${isAnswered ? "is-answered" : ""}`} key={q.id}>
-                  {editingQId === q.id && canEdit ? (
+                  {editingQId === q.id && canDefine ? (
                     <div className="portal-inline-form full">
                       <textarea
                         rows={2}
@@ -2391,7 +2409,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                           {ctrl.required && <span className="iq-required-pill">REQUIRED</span>}
                           <strong>{q.question}</strong>
                         </div>
-                        {canEdit && (
+                        {canDefine && (
                           <div className="portal-row-actions compact">
                             <button
                               type="button"
@@ -2416,7 +2434,8 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                         )}
                       </div>
 
-                      <div className="portal-answer-box">
+                      <div className="portal-answer-box" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setActiveField(null);}}>
+                        {editor&&<small role="status">{editor.name} is editing this answer</small>}
                         <InteractiveQuestionRenderer
                           question={q}
                           control={ctrl}
@@ -2427,13 +2446,14 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                           token={token}
                           revision={project.revision}
                           role={project.role}
-                          canEdit={canEdit}
+                          canEdit={canEdit&&!editor}
                           onFocusField={() => {
-                            activeFieldRef.current = q.id;
+                            setActiveField(q.id);
                           }}
                           onControlChange={(nextCtrl) => {
                             applyDraftChange((next) => {
                               if (!next.controls) next.controls = {};
+                              if(next.controls[q.id]?.type!==nextCtrl.type && next.answers) delete next.answers[q.id];
                               next.controls[q.id] = nextCtrl;
                               return next;
                             });
@@ -2469,7 +2489,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
         <section className="portal-card">
             <div className="portal-card-head">
               <h2><Sparkles size={18} /> Design Preference Polls</h2>
-              {canEdit && (
+              {canDefine && (
                 <div className="portal-head-btns">
                   {(!draft.polls || draft.polls.length === 0) && (
                     <button
@@ -2501,7 +2521,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               )}
             </div>
 
-            {isAddingPoll && canEdit && (
+            {isAddingPoll && canDefine && (
               <div className="portal-inline-form">
                 <input
                   type="text"
@@ -2542,7 +2562,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                 <div className="portal-poll-card" key={poll.id}>
                   <div className="portal-poll-head">
                     <strong>{poll.question}</strong>
-                    {canEdit && (
+                    {canDefine && (
                       <button
                         type="button"
                         className="portal-icon-close danger"
@@ -2596,7 +2616,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               canEdit={canEdit}
               onUploadedProject={(updatedProj) => handleUploadedProject(updatedProj)}
               onAddReference={handleAddBoardReference}
-              onRemoveReference={handleRemoveBoardReference}
+              onRemoveReference={canDefine ? handleRemoveBoardReference : null}
             />
           </section>
         )}

@@ -137,12 +137,13 @@ export function fetchProject(projectId, token) {
   });
 }
 
-export function updateProject(projectId, token, { expectedRevision, content }) {
+export function updateProject(projectId, token, { expectedRevision, content, sessionId }) {
   return requestJson(`/api/projects/${encodeURIComponent(projectId)}`, {
     method: "PUT",
     token,
     body: {
       expected_revision: expectedRevision,
+      session_id: sessionId,
       content: sanitizeContentForSave(content),
     },
   });
@@ -157,7 +158,6 @@ export async function uploadProjectImage(
   revision
 ) {
   const params = new URLSearchParams({
-    label,
     expected_revision: String(revision),
   });
 
@@ -168,6 +168,7 @@ export async function uploadProjectImage(
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": file.type,
+        "X-Image-Label": encodeURIComponent(label),
       },
       body: file,
     }
@@ -305,8 +306,9 @@ export function approveProject(projectId, token, expectedRevision) {
   });
 }
 
-export function requestAccess(projectId, token) {
+export function requestAccess(projectId, token,reason="") {
   return requestJson(`/api/projects/${encodeURIComponent(projectId)}/request-access`, {
+    body: { reason },
     method: "POST",
     token,
   });
@@ -730,6 +732,7 @@ export function sanitizeContentForSave(content) {
     .filter((p) => p.options.length >= 2);
 
   return {
+    ...(content?.execution ? {execution: content.execution} : {}),
     title: String(content?.title || "Untitled Project").trim().slice(0, 120) || "Untitled Project",
     report: {
       original_request: originalRequest,

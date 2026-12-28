@@ -1,0 +1,147 @@
+.br3 {
+  font-family: inherit;
+  color: #ecfaf7;
+  background: #0a191b;
+  line-height: 1.55;
+  padding: clamp(15px, 3vw, 30px);
+  border: 1px solid #2c504b;
+  border-radius: 15px;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+.br3.handoff {
+  max-width: 860px;
+  margin: 4vh auto;
+}
+dialog.br3.review {
+  margin: auto;
+  width: min(92vw, 640px);
+  max-height: 88dvh;
+  overflow: auto;
+}
+dialog.br3::backdrop {
+  background: #020b0de0;
+  backdrop-filter: blur(6px);
+}
+.br3 fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.br3 h2,
+.br3 h3 {
+  margin: 12px 0 6px;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+.br3 h2 {
+  font-size: clamp(21px, 3vw, 28px);
+}
+.br3 h3 {
+  font-size: 18px;
+}
+.br3 article,
+.br3 details {
+  background: #102427;
+  padding: 15px;
+  border-radius: 10px;
+  margin: 14px 0;
+  border: 1px solid #264744;
+}
+.br3 details article {
+  background: #0b1a1d;
+}
+.br3 summary,
+.br3 button {
+  cursor: pointer;
+  font-weight: 600;
+}
+.br3 summary {
+  color: #92edda;
+}
+.br3 p,
+.br3 label {
+  display: block;
+  color: #c4dbd7;
+  margin: 10px 0;
+  font-size: 14px;
+}
+.br3 b,
+.br3 strong {
+  color: #fff;
+}
+.br3 small {
+  display: block;
+  color: #64dcc1;
+  letter-spacing: 0.08em;
+}
+.br3 .row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 10px 0;
+}
+.br3 label.row {
+  justify-content: flex-start;
+}
+.br3 button,
+.br3 select,
+.br3 input:not([type="checkbox"]),
+.br3 textarea {
+  appearance: auto;
+  background: #071416;
+  color: inherit;
+  font: inherit;
+  display: block;
+  width: 100%;
+  border-radius: 6px;
+  border: 1px solid #365855;
+  padding: 10px;
+  max-width: 100%;
+  margin: 5px 0;
+  min-height: 42px;
+}
+.br3 input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: #51ddbc;
+}
+.br3 button {
+  display: inline-flex;
+  width: auto;
+  font-size: 14px;
+  background: #153732;
+  align-items: center;
+  font-weight: 600;
+}
+.br3 button:hover {
+  border-color: #79cfbd;
+}
+.br3 button.go {
+  background: #ffcb9a;
+  color: #101e20;
+}
+.br3 button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.br3 :focus-visible {
+  outline: 2px solid #7ef5df;
+}
+.br3 .warn,
+.br3 [role="alert"] {
+  color: #ffbe9b;
+}
+.br3 [role="alert"] {
+  border-left: 3px solid currentColor;
+  padding-left: 12px;
+}
+@media print {
+  .br3 button,
+  .br3 input {
+    display: none;
+  }
+}

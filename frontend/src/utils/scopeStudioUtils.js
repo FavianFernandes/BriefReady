@@ -271,6 +271,8 @@ export function normalizeIncomingReport(rawReport) {
     ? src.deliverables
     : Array.isArray(src.confirmed_deliverables)
     ? src.confirmed_deliverables
+    : Array.isArray(src.checklist)
+    ? src.checklist
     : [];
 
   const deliverables = rawDeliverables.map((d, idx) => {

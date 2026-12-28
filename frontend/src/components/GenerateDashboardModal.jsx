@@ -14,6 +14,7 @@ import {
   buildPortalLinks,
   copyToClipboard,
   createProject,
+  suggestQuestionTypes,
   createStarterPolls,
   isFutureIso,
   serializeReportFromApp,
@@ -102,11 +103,18 @@ export default function GenerateDashboardModal({
           ? references
           : [];
 
+      const controls={...reportPreview.controls};
+      const suggestions=await suggestQuestionTypes(reportPreview.questions).catch(()=>[]);
+      for(const item of suggestions){
+        if(!controls[item.id] && !item.needs_options && !mergedAnswers[item.id]){
+          controls[item.id]={type:item.type,options:[],required:false};
+        }
+      }
       const data = await createProject({
         content: {
           title: cleanTitle,
           report: reportPreview,
-          controls: reportPreview.controls || {},
+          controls,
           answers: mergedAnswers,
           polls: [
             ...basePolls,
@@ -328,7 +336,7 @@ export default function GenerateDashboardModal({
             <div className="portal-link-card client">
               <div className="portal-link-card-head">
                 <strong>
-                  <ExternalLink size={14} /> Shareable Client Link
+                  <ExternalLink size={14} /> Client link (30 days)
                 </strong>
                 <span className="portal-role-pill client">CLIENT TOKEN ONLY</span>
               </div>

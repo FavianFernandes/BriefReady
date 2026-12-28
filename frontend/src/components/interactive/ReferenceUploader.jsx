@@ -368,7 +368,7 @@ export default function ReferenceUploader({
                     </small>
                   )}
 
-                  {canEdit && (
+                  {canEdit && onRemoveReference && (
                     <div className="iq-board-actions">
                       <button
                         type="button"
@@ -389,7 +389,7 @@ export default function ReferenceUploader({
       )}
 
       <p className="iq-retention-note">
-        Note: Removing a reference hides it from the active board; historical images remain retained in revision history.
+        Removing an image keeps it in history. The developer can permanently erase removed images under Readiness & access.
       </p>
 
       {previewRef && (
