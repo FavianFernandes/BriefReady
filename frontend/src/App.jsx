@@ -13,6 +13,7 @@ import ProjectDashboard from "./components/ProjectDashboard";
 import { parseProjectRoute } from "./services/portalApi";
 import "./App.css";
 import ScopeStudio from './components/ScopeStudio';
+import { loadLinkedProject, saveLinkedProject } from "./utils/collabAttribution";
 
 function buildChainLinks(p0, p2, count = 20) {
   const dx = p2[0] - p0[0];
@@ -79,6 +80,7 @@ function App() {
   const [uploadedFileMeta, setUploadedFileMeta] = useState(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [pendingInspirationImages, setPendingInspirationImages] = useState([]);
+  const [linkedProject, setLinkedProject] = useState(() => loadLinkedProject());
   const [activePage, setActivePage] = useState(() => {
     if (parseProjectRoute()) return "project";
     const h = window.location.hash.replace(/^#/, "");
@@ -547,6 +549,8 @@ function App() {
       setNewQuestionDraft({ question: "", priority: "high" });
       setEditingQuestionKey(null);
       setEditQuestionDraft({ question: "", priority: "medium" });
+      setLinkedProject(null);
+      saveLinkedProject(null);
       setShowStudio(true);
       window.scrollTo({ top: 0, behavior: "auto" });
     } catch (err) {
@@ -1244,6 +1248,7 @@ function App() {
       <>
         <ScopeStudio
           report={result}
+          linkedProject={linkedProject}
           onReportChange={setResult}
           onInspirationImagesChange={setPendingInspirationImages}
           onOpenShareModal={(latestReport) => {
@@ -1263,6 +1268,15 @@ function App() {
             projectTypeLabel={projectTypeLabel}
             pendingImages={pendingInspirationImages}
             onClose={() => setShowGenerateModal(false)}
+            onProjectCreated={(info) => {
+              const linkInfo = {
+                projectId: info.projectId,
+                ownerToken: info.ownerToken,
+                clientToken: info.clientToken,
+              };
+              setLinkedProject(linkInfo);
+              saveLinkedProject(linkInfo);
+            }}
             onOpenLink={openProjectRoute}
           />
         )}

@@ -46,9 +46,18 @@ import {
   updateProject,
 } from "../services/portalApi";
 import InteractiveQuestionRenderer from "./interactive/InteractiveQuestionRenderer";
+import PrivateImage from "./interactive/PrivateImage";
 import ReferenceUploader from "./interactive/ReferenceUploader";
 import RevisionHistoryPanel from "./interactive/RevisionHistoryPanel";
 import { getCachedSuggestionsForBatch } from "./interactive/questionSuggestCache";
+import {
+  broadcastProjectSync,
+  deriveSectionAttribution,
+  loadAttributionMap,
+  recordAttribution,
+  recordChangeComment,
+  subscribeCollabSync,
+} from "../utils/collabAttribution";
 import "./ProjectDashboard.css";
 
 function formatRelativeTime(iso) {
@@ -138,6 +147,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   const [openEvidenceIds, setOpenEvidenceIds] = useState(() => new Set());
   const [collapsedReqIds, setCollapsedReqIds] = useState(() => new Set());
   const [suggestedTypes, setSuggestedTypes] = useState({});
+  const [itemAttr, setItemAttr] = useState(() => loadAttributionMap(projectId));
 
   const sessionIdRef = useRef(crypto.randomUUID());
   const activeFieldRef = useRef(null);
@@ -269,6 +279,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
         conflictRef.current = false;
         setConflictServer(null);
         setRemoteUpdateNotice(false);
+        broadcastProjectSync(projectId, saved, saved.role);
 
         if (editSeqRef.current === saveSeq) {
           const synced = cloneContent(saved.content);
@@ -323,9 +334,14 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     return savePromise;
   }, [projectId, token, pushToast]);
 
-  const applyDraftChange = useCallback((updater) => {
+  const applyDraftChange = useCallback((updater, attrKey = null) => {
     const currentProject = projectRef.current;
     if (!currentProject?.can_edit || !draftRef.current) return;
+
+    if (attrKey) {
+      const nextMap = recordAttribution(projectId, attrKey, currentProject.role);
+      setItemAttr(nextMap);
+    }
 
     const next = updater(cloneContent(draftRef.current));
     draftRef.current = next;
@@ -587,6 +603,34 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     };
   }, [project, token, loadNotifications]);
 
+  // Listen for live attribution & project updates from other tabs (Workspace / Developer / Client)
+  useEffect(() => {
+    const unsubscribe = subscribeCollabSync((msg) => {
+      if (msg.type === "attr_updated" && msg.scopeKey === projectId && msg.map) {
+        setItemAttr(msg.map);
+      } else if (msg.type === "project_updated" && msg.projectId === projectId && msg.project) {
+        // Never apply msg.project directly because it carries the sender's role/can_edit.
+        // Re-fetch with this tab's own token so Developer and Client windows keep their own roles.
+        if (!isDirtyRef.current && !isSavingRef.current && !conflictRef.current) {
+          fetchProject(projectId, token)
+            .then((fresh) => {
+              if (!isDirtyRef.current && !isSavingRef.current && !conflictRef.current) {
+                syncServerProject(fresh, true);
+              } else {
+                setRemoteUpdateNotice(true);
+              }
+            })
+            .catch(() => {
+              setRemoteUpdateNotice(true);
+            });
+        } else {
+          setRemoteUpdateNotice(true);
+        }
+      }
+    });
+    return unsubscribe;
+  }, [projectId, token, syncServerProject]);
+
   const handleMarkNotificationsRead = async () => {
     if (!notifications.length || !token) return;
     try {
@@ -724,6 +768,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
       const updated = await approveProject(projectId, token, revisionToApprove);
       syncServerProject(updated, true);
+      broadcastProjectSync(projectId, updated, updated.role);
       pushToast(
         updated.locked
           ? "Both parties approved — project is now locked!"
@@ -784,6 +829,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
       conflictRef.current = false;
       setConflictServer(null);
       syncServerProject(updated, true);
+      broadcastProjectSync(projectId, updated, updated.role);
       setShowReopenPanel(false);
       setReopenDeadlineLocal("");
       pushToast(`Project reopened (Revision ${updated.revision}).`, "ok");
@@ -798,11 +844,12 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
   // Requirement handlers
   const handleAddRequirement = () => {
     if (!newReq.title.trim()) return;
+    const newId = `R-manual-${Date.now()}`;
     applyDraftChange((next) => {
       next.report.requirements = [
         ...next.report.requirements,
         {
-          id: `R-manual-${Date.now()}`,
+          id: newId,
           category: newReq.category,
           title: newReq.title.trim(),
           detail: newReq.detail.trim(),
@@ -811,7 +858,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
         },
       ];
       return next;
-    });
+    }, `req:${newId}`);
     setNewReq({ title: "", status: "unclear", category: "feature", detail: "" });
     setIsAddingReq(false);
   };
@@ -832,7 +879,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
           : r
       );
       return next;
-    });
+    }, `req:${id}`);
     setEditingReqId(null);
   };
 
@@ -934,7 +981,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
         required: Boolean(newQ.required),
       };
       return next;
-    });
+    }, `q:${newId}`);
 
     setNewQ({
       question: "",
@@ -999,23 +1046,24 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
         return { ...p, selected_option: p.selected_option === option ? null : option };
       });
       return next;
-    });
+    }, `poll:${pollId}`);
   };
 
   // Inspiration Board reference handlers
   const handleAddBoardReference = ({ kind, label, value }) => {
+    const newRefId = `REF-${Date.now()}`;
     applyDraftChange((next) => {
       next.references = [
         ...(Array.isArray(next.references) ? next.references : []),
         {
-          id: `REF-${Date.now()}`,
+          id: newRefId,
           kind,
           label,
           value,
         },
       ];
       return next;
-    });
+    }, `ref:${newRefId}`);
   };
 
   const handleRemoveBoardReference = (refId) => {
@@ -1060,14 +1108,168 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     }
 
     syncServerProject(updatedServerProject, !isDirtyRef.current);
+    broadcastProjectSync(projectId, updatedServerProject, updatedServerProject.role);
     if (autoSelectForQId && newRefId) {
       applyDraftChange((next) => {
         if (!next.answers) next.answers = {};
         next.answers[autoSelectForQId] = newRefId;
         return next;
-      });
+      }, `ans:${autoSelectForQId}`);
     }
     pushToast(`Image uploaded (Rev ${updatedServerProject.revision}).`, "ok");
+  };
+
+  const sectionAttr = useMemo(
+    () => deriveSectionAttribution(activityEvents),
+    [activityEvents]
+  );
+
+  const [highlightTarget, setHighlightTarget] = useState(null);
+
+  const navigateToConfirmBriefItem = (briefItem) => {
+    const label = String(briefItem?.label || "").toLowerCase();
+    const stop = new Set(["and", "the", "of", "for", "with", "to", "be", "confirmed", "project", "format", "process"]);
+    const rawWords = label
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length > 2 && !stop.has(w));
+    const expanded = new Set(rawWords);
+    if (expanded.has("timeline") || expanded.has("deadline") || expanded.has("date")) {
+      expanded.add("launch");
+      expanded.add("asap");
+      expanded.add("when");
+      expanded.add("date");
+      expanded.add("timeline");
+    }
+    if (expanded.has("design") || expanded.has("style")) {
+      expanded.add("modern");
+      expanded.add("design");
+      expanded.add("style");
+      expanded.add("look");
+    }
+    if (expanded.has("delivery") || expanded.has("fulfillment")) {
+      expanded.add("delivery");
+      expanded.add("pickup");
+      expanded.add("collect");
+    }
+
+    const qs = draft?.report?.questions || [];
+    let bestQ = null;
+    let bestQScore = 0;
+    for (const q of qs) {
+      const text = `${q.question || ""} ${q.id || ""}`.toLowerCase();
+      let score = 0;
+      for (const w of expanded) {
+        if (text.includes(w)) score += 1;
+      }
+      if (score > bestQScore) {
+        bestQScore = score;
+        bestQ = q;
+      }
+    }
+
+    if (bestQ || qs.length > 0) {
+      const targetQ = bestQ || qs[0];
+      const domId = `pd-q-${targetQ.id}`;
+      setActiveTab("decisions");
+      setHighlightTarget(domId);
+      setTimeout(() => {
+        const el = document.getElementById(domId);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          const input = el.querySelector("input, textarea, select, button");
+          if (input && typeof input.focus === "function") input.focus();
+        }
+      }, 90);
+      setTimeout(() => setHighlightTarget((cur) => (cur === domId ? null : cur)), 2400);
+      return;
+    }
+
+    const reqs = draft?.report?.requirements || [];
+    const matchedReq = reqs.find((r) => {
+      const t = `${r.title || ""} ${r.detail || ""}`.toLowerCase();
+      return [...expanded].some((w) => t.includes(w));
+    });
+    if (matchedReq) {
+      setActiveTab("requirements");
+      const domId = `pd-req-${matchedReq.id}`;
+      setHighlightTarget(domId);
+      setTimeout(() => {
+        document.getElementById(domId)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 90);
+      setTimeout(() => setHighlightTarget((cur) => (cur === domId ? null : cur)), 2400);
+    }
+  };
+
+  const renderAttrBadge = (itemKey) => {
+    const info = itemAttr[itemKey] || null;
+    if (!info || !info.by) return null;
+    const isDev = info.by === "developer";
+    return (
+      <span
+        className={`iq-attr-badge ${isDev ? "dev" : "client"}`}
+        title={info.at ? formatDisplayDate(info.at) : undefined}
+      >
+        {isDev ? "Updated by Developer" : "Updated by Client"}
+      </span>
+    );
+  };
+
+  const renderDevCommentBox = (itemKey) => {
+    const info = itemAttr[itemKey];
+    if (!info) return null;
+    const currentRole = project?.role === "client" ? "client" : "developer";
+    const isOverridingByMe =
+      info.overrodeBy === currentRole ||
+      (currentRole === "developer" && Boolean(info.overrodeClient) && !info.overrodeBy);
+    const noteOwner = info.noteBy || info.overrodeBy || info.by || "developer";
+    const hasNoteByMe = Boolean(info.note) && noteOwner === currentRole;
+
+    if (canEdit && (isOverridingByMe || hasNoteByMe)) {
+      const isClient = currentRole === "client";
+      return (
+        <div className={`iq-dev-comment-box ${isClient ? "is-client" : "is-dev"}`}>
+          <label className="iq-dev-comment-label">
+            {isClient
+              ? "Client change comment (shown in reports)"
+              : "Developer change comment (shown in reports)"}
+          </label>
+          <input
+            type="text"
+            className="iq-dev-comment-input"
+            value={info.note || ""}
+            placeholder={
+              isClient
+                ? "Explain why you changed the developer's update..."
+                : "Explain why you changed the client's update..."
+            }
+            onChange={(e) => {
+              const nextMap = recordChangeComment(projectId, itemKey, e.target.value, currentRole);
+              setItemAttr(nextMap);
+            }}
+          />
+        </div>
+      );
+    }
+    if (info.note) {
+      const isClientNote = noteOwner === "client";
+      return (
+        <div className={`iq-dev-comment-note ${isClientNote ? "is-client" : "is-dev"}`}>
+          <strong>{isClientNote ? "Client comment:" : "Developer comment:"}</strong> {info.note}
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const renderPrintComment = (attr) => {
+    if (!attr?.note) return null;
+    const owner = attr.noteBy || attr.overrodeBy || attr.by || "developer";
+    return (
+      <div className="print-dev-comment">
+        <strong>{owner === "client" ? "Client comment:" : "Developer comment:"}</strong> {attr.note}
+      </div>
+    );
   };
 
   const stats = useMemo(() => {
@@ -1951,6 +2153,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                             {renderStatusIcon(st)} {st}
                           </span>
                           {r.category && <span className="portal-tag">{r.category}</span>}
+                          {renderAttrBadge(`req:${r.id}`, "requirements")}
                         </div>
 
                         {!isCollapsed && (
@@ -1983,6 +2186,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                             )}
                           </div>
                         )}
+                        {renderDevCommentBox(`req:${r.id}`)}
                       </div>
                       {canEdit && (
                         <div className="portal-row-actions">
@@ -2084,7 +2288,10 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               draft.report.draft_brief.map((b, idx) => (
                 <div className="portal-brief-item" key={`${b.label}-${idx}`}>
                   <div className="portal-brief-head">
-                    <label>{b.label}</label>
+                    <div className="portal-row-head">
+                      <label>{b.label}</label>
+                      {renderAttrBadge(`brief:${idx}`, "brief")}
+                    </div>
                     <div className="portal-brief-controls">
                       {canEdit ? (
                         <>
@@ -2115,10 +2322,17 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                             <Trash2 size={13} />
                           </button>
                         </>
+                      ) : b.status === "confirmed" ? (
+                        <span className="portal-pill confirmed">Confirmed</span>
                       ) : (
-                        <span className={`portal-pill ${b.status === "confirmed" ? "confirmed" : "unclear"}`}>
-                          {b.status === "confirmed" ? "Confirmed" : "To be confirmed"}
-                        </span>
+                        <button
+                          type="button"
+                          className="portal-pill unclear portal-pill-link"
+                          onClick={() => navigateToConfirmBriefItem(b)}
+                          title="Click to go to the decision to confirm this item"
+                        >
+                          To be confirmed
+                        </button>
                       )}
                     </div>
                   </div>
@@ -2130,13 +2344,14 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                         applyDraftChange((next) => {
                           next.report.draft_brief[idx].value = e.target.value;
                           return next;
-                        })
+                        }, `brief:${idx}`)
                       }
                       placeholder="To be confirmed"
                     />
                   ) : (
                     <p className="portal-readonly-text">{b.value || "To be confirmed"}</p>
                   )}
+                  {renderDevCommentBox(`brief:${idx}`)}
                 </div>
               ))
             )}
@@ -2200,7 +2415,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                               c.id === item.id ? { ...c, text: editDelText.trim() } : c
                             );
                             return next;
-                          });
+                          }, `del:${item.id}`);
                           setEditingDelId(null);
                         }}
                       >
@@ -2227,11 +2442,13 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                                 c.id === item.id ? { ...c, checked: !c.checked } : c
                               );
                               return next;
-                            })
+                            }, `del:${item.id}`)
                           }
                         />
                         <span className={item.checked ? "is-done" : ""}>{item.text}</span>
+                        {renderAttrBadge(`del:${item.id}`, "deliverables")}
                       </label>
+                      {renderDevCommentBox(`del:${item.id}`)}
                       {canEdit && (
                         <div className="portal-row-actions compact">
                           <button
@@ -2338,7 +2555,13 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               };
               const isAnswered = String(ans).trim().length > 0;
               return (
-                <div className={`portal-q-card ${isAnswered ? "is-answered" : ""}`} key={q.id}>
+                <div
+                  id={`pd-q-${q.id}`}
+                  className={`portal-q-card ${isAnswered ? "is-answered" : ""} ${
+                    highlightTarget === `pd-q-${q.id}` ? "is-highlighted" : ""
+                  }`}
+                  key={q.id}
+                >
                   {editingQId === q.id && canEdit ? (
                     <div className="portal-inline-form full">
                       <textarea
@@ -2390,6 +2613,8 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                           <span className={`portal-prio ${prio}`}>{prio}</span>
                           {ctrl.required && <span className="iq-required-pill">REQUIRED</span>}
                           <strong>{q.question}</strong>
+                          {renderAttrBadge(`q:${q.id}`, "questions")}
+                          {renderAttrBadge(`ans:${q.id}`, "answers")}
                         </div>
                         {canEdit && (
                           <div className="portal-row-actions compact">
@@ -2436,7 +2661,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                               if (!next.controls) next.controls = {};
                               next.controls[q.id] = nextCtrl;
                               return next;
-                            });
+                            }, `q:${q.id}`);
                           }}
                           onAnswerChange={(val) => {
                             applyDraftChange((next) => {
@@ -2451,12 +2676,13 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                                 delete next.answers[q.id];
                               }
                               return next;
-                            });
+                            }, `ans:${q.id}`);
                           }}
                           onUploadedImageForQuestion={(updatedProj, refId) =>
                             handleUploadedProject(updatedProj, q.id, refId)
                           }
                         />
+                        {renderDevCommentBox(`ans:${q.id}`)}
                       </div>
                     </>
                   )}
@@ -2541,7 +2767,10 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               draft.polls.map((poll) => (
                 <div className="portal-poll-card" key={poll.id}>
                   <div className="portal-poll-head">
-                    <strong>{poll.question}</strong>
+                    <div className="portal-row-head">
+                      <strong>{poll.question}</strong>
+                      {renderAttrBadge(`poll:${poll.id}`)}
+                    </div>
                     {canEdit && (
                       <button
                         type="button"
@@ -2575,6 +2804,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                       );
                     })}
                   </div>
+                  {renderDevCommentBox(`poll:${poll.id}`)}
                 </div>
               ))
             )}
@@ -2614,6 +2844,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               hasUnsavedChanges={saveState === "dirty" || saveState === "error"}
               onRestoredProject={(restoredProj, restoredRev) => {
                 syncServerProject(restoredProj, true);
+                broadcastProjectSync(projectId, restoredProj, restoredProj.role);
                 pushToast(`Restored Revision ${restoredRev} as Revision ${restoredProj.revision}.`, "ok");
                 drainActivity(false).catch(() => {});
               }}
@@ -2622,19 +2853,20 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
         )}
       </div>
 
-      {/* Dedicated Print / PDF Export Layout */}
+      {/* Dedicated Executive Print / PDF Export Layout */}
       <section className="portal-print-report" aria-hidden="true">
         <header className="print-head">
-          <h1>{draft.title}</h1>
+          <div className="print-kicker">BRIEFREADY · AGREED PROJECT SCOPE DOSSIER</div>
+          <div className="print-title-row">
+            <h1>{draft.title}</h1>
+            <span className={`print-status-badge ${project.locked ? "locked" : "open"}`}>
+              {project.locked ? "LOCKED · MUTUALLY APPROVED" : "IN REVIEW"}
+            </span>
+          </div>
           <div className="print-meta">
             <span>Revision {project.revision}</span>
-            <span>
-              Status: {project.locked ? "Locked & Mutually Approved" : "In Review"}
-            </span>
-            <span>
-              Developer: {project.developer_approved ? "Approved" : "Pending"} · Client:{" "}
-              {project.client_approved ? "Approved" : "Pending"}
-            </span>
+            <span>Readiness: {stats.progressPercent}%</span>
+            <span>Editing Deadline: {formatDisplayDate(project.edit_deadline)}</span>
             {printSummaries.budget && <span>Budget: {printSummaries.budget}</span>}
             {printSummaries.deliveryDeadline && (
               <span>Target Launch: {printSummaries.deliveryDeadline}</span>
@@ -2642,69 +2874,166 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
           </div>
         </header>
 
+        <div className="print-kpi-strip">
+          <div className="print-kpi"><strong>{stats.confirmed}</strong><span>Confirmed</span></div>
+          <div className="print-kpi"><strong>{stats.unclear}</strong><span>Unclear</span></div>
+          <div className="print-kpi"><strong>{stats.missing}</strong><span>Missing</span></div>
+          <div className="print-kpi"><strong>{stats.qAnswered}/{stats.qTotal}</strong><span>Decisions</span></div>
+          <div className="print-kpi"><strong>{stats.delDone}/{stats.delTotal}</strong><span>Deliverables</span></div>
+        </div>
+
         <div className="print-block">
           <h2>Original Client Request</h2>
-          <p>{draft.report.original_request || "No original request recorded."}</p>
+          <p className="print-quote-box">
+            {draft.report.original_request || "No original request recorded."}
+          </p>
         </div>
 
-        <div className="print-block">
-          <h2>Requirements ({draft.report.requirements.length})</h2>
-          <ul>
-            {draft.report.requirements.map((r) => (
-              <li key={r.id}>
-                <strong>{r.title}</strong> [{r.status.toUpperCase()} · {r.category}]
-                {r.detail ? ` — ${r.detail}` : ""}
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className="print-block">
-          <h2>Project Brief</h2>
-          {draft.report.draft_brief.map((b, i) => (
-            <div key={i} className="print-kv">
-              <strong>{b.label}:</strong> {b.value || "To be confirmed"}
+        {draft.report.draft_brief.length > 0 && (
+          <div className="print-block">
+            <h2>Project Brief</h2>
+            <div className="print-brief-grid">
+              {draft.report.draft_brief.map((b, i) => (
+                <div key={i} className="print-brief-card">
+                  <div className="print-card-top">
+                    <strong>{b.label}</strong>
+                    <span className="print-mini-tag">
+                      {b.status === "confirmed" ? "Confirmed" : "To be confirmed"}
+                    </span>
+                  </div>
+                  <p>{b.value || "To be confirmed"}</p>
+                  {renderPrintComment(itemAttr[`brief:${i}`])}
+                </div>
+              ))}
             </div>
-          ))}
+          </div>
+        )}
+
+        <div className="print-block">
+          <h2>Requirements Matrix ({draft.report.requirements.length})</h2>
+          <table className="print-table">
+            <thead>
+              <tr>
+                <th>Requirement</th>
+                <th>Category</th>
+                <th>Status</th>
+                <th>Details &amp; Evidence</th>
+              </tr>
+            </thead>
+            <tbody>
+              {draft.report.requirements.map((r) => {
+                const attr = itemAttr[`req:${r.id}`];
+                return (
+                  <tr key={r.id}>
+                    <td>
+                      <strong>{r.title}</strong>
+                      {attr?.by && (
+                        <div className="print-attr">
+                          Updated by {attr.by === "developer" ? "Developer" : "Client"}
+                        </div>
+                      )}
+                    </td>
+                    <td>{r.category}</td>
+                    <td className={`print-st-${normalizeStatus(r.status)}`}>
+                      {normalizeStatus(r.status).toUpperCase()}
+                    </td>
+                    <td>
+                      {r.detail || "—"}
+                      {r.evidence && (
+                        <div className="print-ev">Quote: &ldquo;{r.evidence}&rdquo;</div>
+                      )}
+                      {renderPrintComment(attr)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
 
         <div className="print-block">
           <h2>Client Decisions &amp; Answers</h2>
-          {sortedQuestions.map((q, i) => (
-            <div key={q.id} className="print-kv">
-              <strong>
-                {i + 1}. {q.question}
-              </strong>
-              <div>
-                {formatAnswerForPrint(
-                  draft.answers?.[q.id] || "",
-                  draft.controls?.[q.id],
-                  draft.references || []
-                )}
-              </div>
-            </div>
-          ))}
+          <div className="print-decisions-list">
+            {sortedQuestions.map((q, i) => {
+              const ctrl = draft.controls?.[q.id];
+              const rawAns = draft.answers?.[q.id] || "";
+              const attr = itemAttr[`ans:${q.id}`] || itemAttr[`q:${q.id}`];
+              const matchedImgRef =
+                (ctrl?.type === "image" || ctrl?.type === "image_reference") && rawAns
+                  ? (draft.references || []).find((r) => r.id === rawAns && r.kind === "image")
+                  : null;
+              const isColor =
+                (ctrl?.type === "color" && /^#[0-9A-Fa-f]{6}$/.test(rawAns)) ||
+                (ctrl?.type === "palette" && rawAns);
+              const matchedColorRef =
+                ctrl?.type === "palette" && rawAns
+                  ? (draft.references || []).find((r) => r.id === rawAns && r.kind === "color")
+                  : null;
+              const swatchHex = matchedColorRef ? matchedColorRef.value : isColor ? rawAns : "";
+
+              return (
+                <div key={q.id} className="print-decision-row">
+                  <div className="print-card-top">
+                    <strong>
+                      {i + 1}. {q.question}
+                    </strong>
+                    {attr?.by && (
+                      <span className="print-attr">
+                        Updated by {attr.by === "developer" ? "Developer" : "Client"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="print-decision-ans">
+                    {swatchHex && (
+                      <span
+                        className="print-color-chip"
+                        style={{ backgroundColor: swatchHex }}
+                      />
+                    )}
+                    <span>
+                      {formatAnswerForPrint(rawAns, ctrl, draft.references || [])}
+                    </span>
+                  </div>
+                  {renderPrintComment(attr)}
+                  {matchedImgRef && (
+                    <div className="print-inline-img-wrap">
+                      <PrivateImage
+                        projectId={project.id}
+                        token={token}
+                        value={matchedImgRef.value}
+                        alt={matchedImgRef.label}
+                        className="print-inline-img"
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {draft.polls?.length > 0 && (
           <div className="print-block">
-            <h2>Design Poll Selections</h2>
-            <ul>
+            <h2>Design Preference Polls</h2>
+            <div className="print-brief-grid">
               {draft.polls.map((p) => (
-                <li key={p.id}>
-                  <strong>{p.question}:</strong> {p.selected_option || "Pending"}
-                </li>
+                <div key={p.id} className="print-brief-card">
+                  <strong>{p.question}</strong>
+                  <p>{p.selected_option || "Pending client selection"}</p>
+                  {renderPrintComment(itemAttr[`poll:${p.id}`])}
+                </div>
               ))}
-            </ul>
+            </div>
           </div>
         )}
 
         <div className="print-block">
           <h2>Deliverables ({stats.delDone}/{stats.delTotal})</h2>
-          <ul>
+          <ul className="print-checklist">
             {draft.report.checklist.map((item) => (
               <li key={item.id}>
-                [{item.checked ? "x" : " "}] {item.text}
+                <span>{item.checked ? "☑" : "☐"}</span> {item.text}
+                {renderPrintComment(itemAttr[`del:${item.id}`])}
               </li>
             ))}
           </ul>
@@ -2712,16 +3041,55 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
         {draft.references?.length > 0 && (
           <div className="print-block">
-            <h2>Design References</h2>
-            <ul>
+            <h2>Visual Inspiration &amp; Brand References ({draft.references.length})</h2>
+            <div className="print-ref-gallery">
               {draft.references.map((ref) => (
-                <li key={ref.id}>
-                  <strong>{ref.label}</strong> ({ref.kind}): {ref.value}
-                </li>
+                <div key={ref.id} className="print-ref-card">
+                  {ref.kind === "image" && (
+                    <div className="print-ref-img-box">
+                      <PrivateImage
+                        projectId={project.id}
+                        token={token}
+                        value={ref.value}
+                        alt={ref.label}
+                        className="print-ref-img"
+                      />
+                    </div>
+                  )}
+                  {ref.kind === "color" && (
+                    <div
+                      className="print-ref-color-box"
+                      style={{ backgroundColor: ref.value }}
+                    />
+                  )}
+                  {ref.kind === "font" && (
+                    <div
+                      className="print-ref-font-box"
+                      style={{ fontFamily: `'${ref.value}', system-ui, sans-serif` }}
+                    >
+                      Aa Bb Cc · 123
+                    </div>
+                  )}
+                  <div className="print-ref-meta">
+                    <strong>{ref.label}</strong>
+                    <small>{ref.kind === "image" ? "Provided image" : ref.value}</small>
+                  </div>
+                </div>
               ))}
-            </ul>
+            </div>
           </div>
         )}
+
+        <footer className="print-signoff-grid">
+          <div className="print-signoff-box">
+            <small>DEVELOPER SIGN-OFF</small>
+            <strong>{project.developer_approved ? "Approved — Lead Developer" : "Pending approval"}</strong>
+          </div>
+          <div className="print-signoff-box">
+            <small>CLIENT SIGN-OFF</small>
+            <strong>{project.client_approved ? "Approved — Client Representative" : "Pending approval"}</strong>
+          </div>
+        </footer>
       </section>
     </main>
   );
