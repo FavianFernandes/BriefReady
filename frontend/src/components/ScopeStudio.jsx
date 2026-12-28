@@ -1,6 +1,3 @@
-import InteractiveQuestionRenderer from "./interactive/InteractiveQuestionRenderer";
-import {getCachedSuggestionsForBatch} from "./interactive/questionSuggestCache";
-import "./ProjectDashboard.css";
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
   AlertTriangle,
@@ -55,6 +52,19 @@ import {
   normalizeIncomingReport,
   nowTimeLabel,
 } from '../utils/scopeStudioUtils';
+import {
+  fetchProject,
+  serializeReportFromApp,
+  updateProject,
+} from '../services/portalApi';
+import {
+  broadcastProjectSync,
+  loadAttributionMap,
+  recordAttribution,
+  recordChangeComment,
+  subscribeCollabSync,
+} from '../utils/collabAttribution';
+import PrivateImage from './interactive/PrivateImage';
 import './ScopeStudio.css';
 
 function LayoutWireframe({ id }) {
@@ -142,6 +152,7 @@ function renderHighlightedSource(sourceText, quote) {
 
 export default function ScopeStudio({
   report,
+  linkedProject = null,
   onReportChange,
   onOpenShareModal,
   onBackToIntake,
@@ -168,8 +179,17 @@ export default function ScopeStudio({
   const [briefBlocks, setBriefBlocks] = useState(initialData.briefBlocks);
   const [deliverables, setDeliverables] = useState(initialData.deliverables);
   const [questions, setQuestions] = useState(initialData.questions);
+  const [controls, setControls] = useState(initialData.controls || {});
   const [polls, setPolls] = useState(initialData.polls);
   const [references, setReferences] = useState(initialData.references);
+  const [linkedRevision, setLinkedRevision] = useState(null);
+  const [linkedLocked, setLinkedLocked] = useState(false);
+  const [linkedCanEdit, setLinkedCanEdit] = useState(true);
+  const [itemAttr, setItemAttr] = useState(() =>
+    loadAttributionMap(linkedProject?.projectId || 'studio')
+  );
+  const linkedRevRef = useRef(null);
+  const linkedSyncTimerRef = useRef(null);
   // Inspiration Board image upload
   const [uploadedInspirationImages, setUploadedInspirationImages] = useState([]);
   useEffect(() => {
@@ -195,34 +215,7 @@ export default function ScopeStudio({
   // Selection, filters, collapsible cards, evidence drawer & inline editors
   const [editingTitle, setEditingTitle] = useState(false);
   const titleBeforeEditRef = useRef(initialData.title);
-  const [suggestions,setSuggestions]=useState({});
-  const promptBatch=JSON.stringify(questions.map(({id,text})=>({id,question:text})));
-  useEffect(()=>{
-    let cancelled=false;
-    const t=setTimeout(()=>{
-      getCachedSuggestionsForBatch(JSON.parse(promptBatch)).then(v=>{if(!cancelled)setSuggestions(v)}).catch(()=>{});
-    },300);
-    return ()=>{cancelled=true;clearTimeout(t)};
-  },[promptBatch]);
-
-  function questionInput(q,developer){
-    const suggestion=suggestions[q.id];
-    const ctrl=q.control || {type:!q.answer&&suggestion&&!suggestion.needs_options?suggestion.type:"text",options:[],required:false};
-    function update(control,answer){
-      markDirty();
-      setQuestions(prev=>prev.map(x=>x.id===q.id?{...x,control,answer}:x));
-    }
-    return <div className="ss-interactive">
-      <InteractiveQuestionRenderer control={ctrl} suggestedType={suggestion?.type}
-        references={references} answer={q.answer} role={developer?"developer":"client"} canEdit
-        onAnswerChange={value=>update(ctrl,value)}
-        onControlChange={next=>{
-          const reset=next.type!==ctrl.type||JSON.stringify(next.options)!==JSON.stringify(ctrl.options);
-          if(reset&&q.answer&&!confirm("Clear the draft answer and change the response options?"))return;
-          update(next,reset?"":q.answer)
-        }}/>
-    </div>
-  }
+  const answerBeforeEditRef = useRef({});
   const [selectedReqId, setSelectedReqId] = useState(() => {
     const conflict = initialData.requirements.find((r) => r.contradictionWith);
     return conflict?.id || initialData.requirements[0]?.id || null;
@@ -301,10 +294,15 @@ export default function ScopeStudio({
     setBriefBlocks(fresh.briefBlocks);
     setDeliverables(fresh.deliverables);
     setQuestions(fresh.questions);
+    setControls(fresh.controls || {});
     setPolls(fresh.polls);
     setReferences(fresh.references);
     setDevApproved(false);
     setClientApproved(false);
+    setLinkedRevision(null);
+    setLinkedLocked(false);
+    setLinkedCanEdit(true);
+    linkedRevRef.current = null;
     const conflict = fresh.requirements.find((r) => r.contradictionWith);
     setSelectedReqId(conflict?.id || fresh.requirements[0]?.id || null);
     setExpandedMatrixIds(new Set());
@@ -314,6 +312,81 @@ export default function ScopeStudio({
     setEditingQId(null);
     setEditingDelId(null);
   }, [report]);
+
+  const applyLinkedProjectView = useCallback((serverProject) => {
+    if (!serverProject?.content) return;
+    const c = serverProject.content;
+    const merged = normalizeIncomingReport({
+      title: c.title,
+      original_request: c.report?.original_request,
+      requirements: c.report?.requirements,
+      draft_brief: c.report?.draft_brief,
+      deliverables: c.report?.checklist,
+      questions: c.report?.questions,
+      controls: c.controls || {},
+      answers: c.answers || {},
+      polls: c.polls || [],
+      references: c.references || [],
+    });
+
+    dirtyRef.current = false;
+    setTitle(merged.title);
+    setOriginalRequest(merged.originalRequest);
+    setRequirements(merged.requirements);
+    setBriefBlocks(merged.briefBlocks);
+    setDeliverables(merged.deliverables);
+    setQuestions(merged.questions);
+    setControls(merged.controls || {});
+    setPolls(merged.polls);
+    setReferences(merged.references);
+    setDevApproved(Boolean(serverProject.developer_approved));
+    setClientApproved(Boolean(serverProject.client_approved));
+    setLinkedLocked(Boolean(serverProject.locked));
+    setLinkedCanEdit(Boolean(serverProject.can_edit));
+    setLinkedRevision(serverProject.revision);
+    linkedRevRef.current = serverProject.revision;
+  }, []);
+
+  // Live two-way sync with linked Developer/Client portal when project exists
+  useEffect(() => {
+    const pid = linkedProject?.projectId;
+    const tok = linkedProject?.ownerToken;
+    if (!pid || !tok) return undefined;
+
+    setItemAttr(loadAttributionMap(pid));
+    let cancelled = false;
+
+    const pullLatest = async () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      try {
+        const latest = await fetchProject(pid, tok);
+        if (!cancelled && latest && !dirtyRef.current) {
+          applyLinkedProjectView(latest);
+        }
+      } catch {
+        // retry on next poll
+      }
+    };
+
+    pullLatest();
+    const timer = window.setInterval(pullLatest, 10000);
+    const unsub = subscribeCollabSync((msg) => {
+      if (msg.type === 'attr_updated' && msg.scopeKey === pid && msg.map) {
+        setItemAttr(msg.map);
+      } else if (msg.type === 'project_updated' && msg.projectId === pid && msg.project) {
+        if (!dirtyRef.current) {
+          applyLinkedProjectView(msg.project);
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      unsub();
+      if (linkedSyncTimerRef.current) window.clearTimeout(linkedSyncTimerRef.current);
+    };
+  }, [linkedProject?.projectId, linkedProject?.ownerToken, applyLinkedProjectView]);
 
   // Sync changes upward to App.jsx cleanly outside render
   useEffect(() => {
@@ -328,6 +401,7 @@ export default function ScopeStudio({
         briefBlocks,
         deliverables,
         questions,
+        controls,
         polls,
         references,
       },
@@ -336,6 +410,33 @@ export default function ScopeStudio({
     lastEmittedRef.current = payload;
     dirtyRef.current = false;
     onReportChange(payload);
+
+    // If linked to an editable portal project, push workspace edits to backend cleanly
+    const pid = linkedProject?.projectId;
+    const tok = linkedProject?.ownerToken;
+    if (pid && tok && linkedCanEdit && !linkedLocked && linkedRevRef.current) {
+      if (linkedSyncTimerRef.current) window.clearTimeout(linkedSyncTimerRef.current);
+      linkedSyncTimerRef.current = window.setTimeout(async () => {
+        try {
+          const serialized = serializeReportFromApp(payload, originalRequest);
+          const updated = await updateProject(pid, tok, {
+            expectedRevision: linkedRevRef.current,
+            content: {
+              title: payload.title || title,
+              report: serialized,
+              controls: serialized.controls || {},
+              answers: serialized.answers || {},
+              polls: serialized.polls || [],
+              references: serialized.references || [],
+            },
+          });
+          applyLinkedProjectView(updated);
+          broadcastProjectSync(pid, updated, updated.role);
+        } catch {
+          // leave local state intact; next poll or manual refresh reconciles
+        }
+      }, 1500);
+    }
   }, [
     title,
     originalRequest,
@@ -345,9 +446,15 @@ export default function ScopeStudio({
     briefBlocks,
     deliverables,
     questions,
+    controls,
     polls,
     references,
     onReportChange,
+    linkedProject?.projectId,
+    linkedProject?.ownerToken,
+    linkedCanEdit,
+    linkedLocked,
+    applyLinkedProjectView,
   ]);
 
   const markDirty = () => {
@@ -504,6 +611,7 @@ export default function ScopeStudio({
         briefBlocks,
         deliverables,
         questions,
+        controls,
         polls,
         references,
       },
@@ -519,10 +627,29 @@ export default function ScopeStudio({
     }
   };
 
+  const recordStudioAttr = (itemKey, actor = 'DEV') => {
+    const scopeKey = linkedProject?.projectId || 'studio';
+    const roleActor = String(actor).toUpperCase() === 'CLIENT' ? 'client' : 'developer';
+    const next = recordAttribution(scopeKey, itemKey, roleActor);
+    setItemAttr(next);
+  };
+
+  const renderStudioAttrBadge = (itemKey) => {
+    const info = itemAttr[itemKey];
+    if (!info || !info.by) return null;
+    const isDev = info.by === 'developer';
+    return (
+      <span className={`ss-attr-badge ${isDev ? 'dev' : 'client'}`}>
+        {isDev ? 'Changed by Developer' : 'Changed by Client'}
+      </span>
+    );
+  };
+
   const updateReqStatus = (id, nextStatus, actor = 'DEV') => {
     const req = requirements.find((r) => r.id === id);
     if (!req || req.status === nextStatus) return;
     markDirty();
+    recordStudioAttr(`req:${id}`, actor);
     setRequirements((prev) =>
       prev.map((r) =>
         r.id === id
@@ -541,6 +668,7 @@ export default function ScopeStudio({
 
   const updateReqField = (id, field, value) => {
     markDirty();
+    recordStudioAttr(`req:${id}`, lens === 'client' ? 'CLIENT' : 'DEV');
     setRequirements((prev) =>
       prev.map((r) =>
         r.id === id
@@ -936,7 +1064,7 @@ export default function ScopeStudio({
               </span>
             </div>
 
-            <span className="ss-rev-badge">{bothApproved ? 'PREVIEW' : report.manual?'MANUAL DRAFT':'DRAFT'}</span>
+            <span className="ss-rev-badge">{bothApproved ? 'LOCKED' : 'DRAFT'}</span>
 
             <div className="ss-title-wrap">
               {editingTitle ? (
@@ -2037,8 +2165,20 @@ export default function ScopeStudio({
                         </div>
                       </div>
 
-                      {questionInput(q,true)}
                       <div className="ss-row-wrap">
+                        <input
+                          type="text"
+                          className="ss-input"
+                          style={{ flex: '1 1 200px', fontSize: '0.78rem' }}
+                          value={q.answer}
+                          onChange={(e) => {
+                            markDirty();
+                            const val = e.target.value;
+                            setItemAttr(recordAttribution(attrScope, `ans:${q.id}`, 'developer'));
+                            setQuestions((prev) => prev.map((x) => (x.id === q.id ? { ...x, answer: val } : x)));
+                          }}
+                          placeholder="Client answer appears here (or type draft)..."
+                        />
                         <button
                           type="button"
                           onClick={() => convertQuestionToPoll(q)}
@@ -2047,6 +2187,39 @@ export default function ScopeStudio({
                           Convert to Poll
                         </button>
                       </div>
+                      {(() => {
+                        const info = itemAttr[`ans:${q.id}`];
+                        if (!info) return null;
+                        const noteOwner = info.noteBy || info.overrodeBy || info.by || 'developer';
+                        const isDevOverride = info.overrodeBy === 'developer' || (info.overrodeClient && !info.overrodeBy);
+                        if (isDevOverride || (info.note && noteOwner === 'developer')) {
+                          return (
+                            <div className="ss-dev-comment-box">
+                              <label className="ss-dev-comment-label">
+                                Developer change comment (shown in reports)
+                              </label>
+                              <input
+                                type="text"
+                                className="ss-input"
+                                style={{ fontSize: '0.76rem' }}
+                                value={info.note || ''}
+                                placeholder="Explain why you changed the client's update..."
+                                onChange={(e) => {
+                                  setItemAttr(recordChangeComment(attrScope, `ans:${q.id}`, e.target.value, 'developer'));
+                                }}
+                              />
+                            </div>
+                          );
+                        }
+                        if (info.note) {
+                          return (
+                            <div className="ss-sheet-dev-comment" style={{ marginTop: '0.5rem' }}>
+                              <strong>Client comment:</strong> {info.note}
+                            </div>
+                          );
+                        }
+                        return null;
+                      })()}
                     </div>
                   );
                 })}
@@ -2173,7 +2346,7 @@ export default function ScopeStudio({
                       </div>
                     )}
 
-                    {(ref.kind === 'website' || ref.kind === 'image') && (
+                    {ref.kind === 'website' && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
                         <span style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--ss-ink)', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
                           <Globe size={14} color="#3ef0c6" /> {ref.label}
@@ -2188,6 +2361,23 @@ export default function ScopeStudio({
                             {ref.value} <ExternalLink size={11} />
                           </a>
                         )}
+                      </div>
+                    )}
+
+                    {ref.kind === 'image' && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                        <div className="ss-ref-img-frame">
+                          <PrivateImage
+                            projectId={linkedProject?.projectId}
+                            token={linkedProject?.ownerToken}
+                            value={ref.value}
+                            alt={ref.label}
+                            className="ss-ref-img"
+                          />
+                        </div>
+                        <span style={{ fontSize: '0.86rem', fontWeight: 600, color: 'var(--ss-ink)' }}>
+                          {ref.label}
+                        </span>
                       </div>
                     )}
                   </div>
@@ -2366,7 +2556,26 @@ export default function ScopeStudio({
               questions.map((q) => (
                 <div key={q.id} className="ss-client-q">
                   <p style={{ margin: 0, fontSize: '0.9rem', fontWeight: 500, color: 'var(--ss-ink)' }}>{q.text}</p>
-                  {questionInput(q,false)}
+                  <input
+                    type="text"
+                    className="ss-input"
+                    value={q.answer}
+                    onFocus={() => {
+                      answerBeforeEditRef.current[q.id] = q.answer;
+                    }}
+                    onChange={(e) => {
+                      markDirty();
+                      const val = e.target.value;
+                      setQuestions((prev) => prev.map((x) => (x.id === q.id ? { ...x, answer: val } : x)));
+                    }}
+                    onBlur={() => {
+                      const prev = answerBeforeEditRef.current[q.id] ?? '';
+                      if (q.answer.trim() && q.answer.trim() !== prev.trim()) {
+                        logActivity('CLIENT', `Answered: "${q.text.slice(0, 42)}"`);
+                      }
+                    }}
+                    placeholder="Type your answer here..."
+                  />
                 </div>
               ))
             )}
@@ -2517,38 +2726,66 @@ export default function ScopeStudio({
           <article className="ss-print-sheet">
             <header className="ss-sheet-header">
               <div>
-                <div className="ss-sheet-kicker">BriefReady · Agreed Scope Dossier</div>
+                <div className="ss-sheet-kicker">
+                  BriefReady · Agreed Scope Dossier
+                  {linkedRevision ? ` · Revision ${linkedRevision}` : ''}
+                  {` · ${stats.readiness}% Ready`}
+                </div>
                 <h1 className="ss-sheet-title">{title}</h1>
               </div>
-              <div className={`ss-sheet-status ${bothApproved ? 'locked' : 'open'}`}>
-                {bothApproved ? <Lock size={14} /> : <Unlock size={14} />}
-                {bothApproved ? 'Mutually Agreed & Locked' : 'Pending Dual Approval'}
+              <div className={`ss-sheet-status ${bothApproved || linkedLocked ? 'locked' : 'open'}`}>
+                {bothApproved || linkedLocked ? <Lock size={14} /> : <Unlock size={14} />}
+                {bothApproved || linkedLocked ? 'Mutually Agreed & Locked' : 'Pending Dual Approval'}
               </div>
             </header>
 
+            {originalRequest && (
+              <section className="ss-sheet-quote-section">
+                <h2 className="ss-sheet-h2">Original Client Request</h2>
+                <p className="ss-sheet-quote-box">{originalRequest}</p>
+              </section>
+            )}
+
             {briefBlocks.length > 0 && (
-              <section className="ss-grid-2">
-                {briefBlocks.map((b) => (
-                  <div key={b.id}>
-                    <h3 className="ss-sheet-h3">{b.label}</h3>
-                    <p style={{ margin: 0, fontSize: '0.88rem', lineHeight: 1.55, color: '#1a3335' }}>
-                      {b.value || 'Pending'}
-                    </p>
-                  </div>
-                ))}
+              <section>
+                <h2 className="ss-sheet-h2">Project Brief</h2>
+                <div className="ss-grid-2">
+                  {briefBlocks.map((b, bIdx) => (
+                    <div key={b.id} className="ss-sheet-brief-card">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', alignItems: 'center' }}>
+                        <h3 className="ss-sheet-h3">{b.label}</h3>
+                        {renderStudioAttrBadge(`brief:${bIdx}`)}
+                      </div>
+                      <p style={{ margin: '0.25rem 0 0', fontSize: '0.88rem', lineHeight: 1.55, color: '#1a3335' }}>
+                        {b.value || 'Pending'}
+                      </p>
+                      {itemAttr[`brief:${bIdx}`]?.note && (
+                        <div className="ss-sheet-dev-comment">
+                          <strong>
+                            {(itemAttr[`brief:${bIdx}`].noteBy || itemAttr[`brief:${bIdx}`].overrodeBy || itemAttr[`brief:${bIdx}`].by) === 'client'
+                              ? 'Client comment:'
+                              : 'Developer comment:'}
+                          </strong>{' '}
+                          {itemAttr[`brief:${bIdx}`].note}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </section>
             )}
 
             <section>
-              <h2 className="ss-sheet-h2">Agreed Deliverables</h2>
+              <h2 className="ss-sheet-h2">Agreed Deliverables ({deliverablesDone}/{visibleDeliverables.length})</h2>
               <div className="ss-grid-2" style={{ gap: '0.6rem' }}>
                 {visibleDeliverables.length === 0 ? (
                   <span style={{ fontSize: '0.85rem', color: '#456361' }}>No deliverables confirmed yet.</span>
                 ) : (
                   visibleDeliverables.map((d) => (
-                    <div key={d.id} style={{ display: 'flex', gap: '0.45rem', fontSize: '0.86rem', color: '#1a3335' }}>
+                    <div key={d.id} style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', fontSize: '0.86rem', color: '#1a3335' }}>
                       <span style={{ fontFamily: 'var(--ss-font-mono)', fontWeight: 700 }}>{d.done ? '☑' : '☐'}</span>
                       <span>{d.text}</span>
+                      {renderStudioAttrBadge(`del:${d.id}`)}
                     </div>
                   ))
                 )}
@@ -2556,7 +2793,7 @@ export default function ScopeStudio({
             </section>
 
             <section>
-              <h2 className="ss-sheet-h2">Requirements Summary</h2>
+              <h2 className="ss-sheet-h2">Requirements Summary ({requirements.length})</h2>
               <div style={{ overflowX: 'auto' }}>
                 <table className="ss-sheet-table">
                   <thead>
@@ -2564,12 +2801,16 @@ export default function ScopeStudio({
                       <th>Requirement</th>
                       <th>Category</th>
                       <th>Status</th>
+                      <th>Details &amp; Evidence</th>
                     </tr>
                   </thead>
                   <tbody>
                     {requirements.map((r) => (
                       <tr key={r.id}>
-                        <td style={{ fontWeight: 500 }}>{r.title}</td>
+                        <td style={{ fontWeight: 500 }}>
+                          {r.title}
+                          {renderStudioAttrBadge(`req:${r.id}`)}
+                        </td>
                         <td style={{ fontFamily: 'var(--ss-font-mono)', fontSize: '0.72rem', color: '#456361' }}>
                           {r.category}
                         </td>
@@ -2584,12 +2825,119 @@ export default function ScopeStudio({
                         >
                           {r.status}
                         </td>
+                        <td style={{ fontSize: '0.8rem', color: '#334d4b' }}>
+                          {r.detail || '—'}
+                          {r.evidence && (
+                            <div style={{ fontSize: '0.72rem', color: '#587472', marginTop: '0.2rem', fontStyle: 'italic' }}>
+                              &ldquo;{r.evidence}&rdquo;
+                            </div>
+                          )}
+                          {itemAttr[`req:${r.id}`]?.note && (
+                            <div className="ss-sheet-dev-comment">
+                              <strong>
+                                {(itemAttr[`req:${r.id}`].noteBy || itemAttr[`req:${r.id}`].overrodeBy || itemAttr[`req:${r.id}`].by) === 'client'
+                                  ? 'Client comment:'
+                                  : 'Developer comment:'}
+                              </strong>{' '}
+                              {itemAttr[`req:${r.id}`].note}
+                            </div>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             </section>
+
+            {questions.length > 0 && (
+              <section>
+                <h2 className="ss-sheet-h2">Client Decisions &amp; Answers</h2>
+                <div className="ss-sheet-decisions">
+                  {questions.map((q, qIdx) => {
+                    const ctrl = controls?.[q.id];
+                    const rawAns = String(q.answer || '').trim();
+                    let formattedAns = rawAns || 'Pending client response';
+                    if (rawAns && ctrl?.type === 'budget') {
+                      try {
+                        const b = JSON.parse(rawAns);
+                        formattedAns = `${b.currency} ${b.min} – ${b.max}`;
+                      } catch {
+                        // keep raw
+                      }
+                    } else if (rawAns && (ctrl?.type === 'multiple' || ctrl?.type === 'locations')) {
+                      try {
+                        const arr = JSON.parse(rawAns);
+                        if (Array.isArray(arr)) formattedAns = arr.join(', ');
+                      } catch {
+                        // keep raw
+                      }
+                    }
+                    const matchedImgRef =
+                      (ctrl?.type === 'image' || ctrl?.type === 'image_reference') && rawAns
+                        ? references.find((r) => r.id === rawAns && r.kind === 'image')
+                        : null;
+                    if (matchedImgRef) {
+                      formattedAns = matchedImgRef.label;
+                    }
+                    const matchedColorRef =
+                      ctrl?.type === 'palette' && rawAns
+                        ? references.find((r) => r.id === rawAns && r.kind === 'color')
+                        : null;
+                    const swatchHex =
+                      matchedColorRef?.value ||
+                      (ctrl?.type === 'color' && /^#[0-9A-Fa-f]{6}$/.test(rawAns) ? rawAns : '');
+
+                    return (
+                      <div key={q.id} className="ss-sheet-decision-row">
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', alignItems: 'center' }}>
+                          <strong style={{ fontSize: '0.84rem', color: '#0f292b' }}>
+                            {qIdx + 1}. {q.question || q.text}
+                          </strong>
+                          {renderStudioAttrBadge(`ans:${q.id}`)}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.25rem', fontSize: '0.84rem', color: '#1a3335' }}>
+                          {swatchHex && (
+                            <span
+                              style={{
+                                width: 14,
+                                height: 14,
+                                borderRadius: 3,
+                                border: '1px solid rgba(0,0,0,0.2)',
+                                backgroundColor: swatchHex,
+                                display: 'inline-block',
+                              }}
+                            />
+                          )}
+                          <span>{formattedAns}</span>
+                        </div>
+                        {itemAttr[`ans:${q.id}`]?.note && (
+                          <div className="ss-sheet-dev-comment">
+                            <strong>
+                              {(itemAttr[`ans:${q.id}`].noteBy || itemAttr[`ans:${q.id}`].overrodeBy || itemAttr[`ans:${q.id}`].by) === 'client'
+                                ? 'Client comment:'
+                                : 'Developer comment:'}
+                            </strong>{' '}
+                            {itemAttr[`ans:${q.id}`].note}
+                          </div>
+                        )}
+                        {matchedImgRef && (
+                          <div style={{ marginTop: '0.45rem' }}>
+                            <PrivateImage
+                              projectId={linkedProject?.projectId}
+                              token={linkedProject?.ownerToken}
+                              value={matchedImgRef.value}
+                              alt={matchedImgRef.label}
+                              className="ss-sheet-inline-img"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
             <section className="ss-grid-2">
               <div>
@@ -2598,7 +2946,7 @@ export default function ScopeStudio({
                   <span style={{ fontSize: '0.8rem', color: '#456361' }}>No polls attached yet.</span>
                 ) : (
                   polls.map((p) => {
-                    const chosen = p.options.find((o) => o.id === p.selected);
+                    const chosen = p.options.find((o) => o.id === p.selected || o.label === p.selected);
                     return (
                       <div
                         key={p.id}
@@ -2647,12 +2995,55 @@ export default function ScopeStudio({
                             backgroundColor: c.value,
                           }}
                         />
-                        {c.value}
+                        {c.label}: {c.value}
                       </div>
                     ))}
                 </div>
               </div>
             </section>
+
+            {(references.some((r) => r.kind === 'image' || r.kind === 'website' || r.kind === 'font') ||
+              uploadedInspirationImages.length > 0) && (
+              <section>
+                <h2 className="ss-sheet-h2">Visual Inspiration &amp; Provided Images</h2>
+                <div className="ss-sheet-gallery">
+                  {references
+                    .filter((r) => r.kind === 'image')
+                    .map((ref) => (
+                      <div key={ref.id} className="ss-sheet-img-card">
+                        <PrivateImage
+                          projectId={linkedProject?.projectId}
+                          token={linkedProject?.ownerToken}
+                          value={ref.value}
+                          alt={ref.label}
+                          className="ss-sheet-gallery-img"
+                        />
+                        <div className="ss-sheet-img-caption">{ref.label}</div>
+                      </div>
+                    ))}
+                  {uploadedInspirationImages.map((imgItem) => (
+                    <div key={imgItem.id} className="ss-sheet-img-card">
+                      <img
+                        src={imgItem.previewUrl}
+                        alt={imgItem.label}
+                        className="ss-sheet-gallery-img"
+                      />
+                      <div className="ss-sheet-img-caption">{imgItem.label} (pending upload)</div>
+                    </div>
+                  ))}
+                  {references
+                    .filter((r) => r.kind === 'website' || r.kind === 'font')
+                    .map((ref) => (
+                      <div key={ref.id} className="ss-sheet-brief-card">
+                        <h3 className="ss-sheet-h3">{ref.label} ({ref.kind})</h3>
+                        <p style={{ margin: '0.2rem 0 0', fontSize: '0.8rem', color: '#1a3335', wordBreak: 'break-all' }}>
+                          {ref.value}
+                        </p>
+                      </div>
+                    ))}
+                </div>
+              </section>
+            )}
 
             <footer className="ss-sheet-footer">
               <div>

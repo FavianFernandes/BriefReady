@@ -1418,6 +1418,12 @@
   body.ss-print-active {
     background: #ffffff !important;
     overflow: visible !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  body.ss-print-active .ss-print-sheet * {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
   }
   body.ss-print-active .ss-no-print {
     display: none !important;
@@ -1559,7 +1565,148 @@
 .ss-glass {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
-.ss-interactive { min-width:0; margin:14px 0; color:var(--ss-ink); }
-.ss-interactive .iq-renderer>textarea {background:#081b1e;color:inherit;border:1px solid #335e56;padding:12px;border-radius:8px;min-width:0;resize:vertical;font:inherit;}
-.ss-interactive .iq-type-bar { flex-wrap:wrap; }
-.ss-interactive select, .ss-interactive input { max-width:100%; }
+
+/* ScopeStudio Attribution Badges & Visual Images in Board / Final Brief */
+.ss-attr-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font: 500 9.5px var(--ss-font-mono);
+  white-space: nowrap;
+}
+
+.ss-attr-badge.dev {
+  background: rgba(62, 240, 198, 0.14);
+  border: 1px solid rgba(62, 240, 198, 0.38);
+  color: #0f766e;
+}
+
+.ss-glass .ss-attr-badge.dev {
+  color: #6ef3d6;
+}
+
+.ss-attr-badge.client {
+  background: rgba(255, 203, 154, 0.22);
+  border: 1px solid rgba(217, 176, 140, 0.5);
+  color: #9a3412;
+}
+
+.ss-glass .ss-attr-badge.client {
+  color: #ffcb9a;
+}
+
+.ss-ref-img-frame {
+  height: 135px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(209, 232, 226, 0.16);
+  background: rgba(2, 12, 13, 0.78);
+}
+
+.ss-ref-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ss-sheet-quote-box {
+  margin: 0;
+  padding: 0.7rem 0.9rem;
+  border-left: 3px solid #116466;
+  background: #f4f8f7;
+  font-size: 0.85rem;
+  line-height: 1.55;
+  color: #1a3335;
+}
+
+.ss-sheet-brief-card {
+  padding: 0.65rem 0.8rem;
+  border: 1px solid #dce7e5;
+  border-radius: 8px;
+  background: #fafcfb;
+}
+
+.ss-sheet-decisions {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.ss-sheet-decision-row {
+  padding: 0.6rem 0.8rem;
+  border: 1px solid #dce7e5;
+  border-radius: 8px;
+  background: #fafcfb;
+  break-inside: avoid;
+}
+
+.ss-sheet-inline-img {
+  max-width: 200px;
+  max-height: 120px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid #cfdcd9;
+}
+
+.ss-sheet-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 0.75rem;
+}
+
+.ss-sheet-img-card {
+  border: 1px solid #dce7e5;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #ffffff;
+  break-inside: avoid;
+}
+
+.ss-sheet-gallery-img {
+  width: 100%;
+  height: 120px;
+  object-fit: cover;
+  display: block;
+}
+
+.ss-sheet-img-caption {
+  padding: 0.45rem 0.6rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #1a3335;
+}
+
+.ss-dev-comment-box {
+  margin-top: 0.6rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 10px;
+  background: rgba(255, 203, 154, 0.08);
+  border: 1px solid rgba(255, 203, 154, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.ss-dev-comment-label {
+  font-family: var(--ss-font-mono);
+  font-size: 0.64rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #ffcb9a;
+}
+
+.ss-sheet-dev-comment {
+  margin-top: 0.4rem;
+  padding: 0.38rem 0.6rem;
+  border-radius: 6px;
+  background: #fffbeb;
+  border-left: 3px solid #b45309;
+  color: #78350f;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
