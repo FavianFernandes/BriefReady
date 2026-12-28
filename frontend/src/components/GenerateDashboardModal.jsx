@@ -50,6 +50,7 @@ export default function GenerateDashboardModal({
   projectTypeLabel,
   onClose,
   onOpenLink,
+  onProjectCreated,
 }) {
   const [title, setTitle] = useState(() => suggestTitle(result, projectTypeLabel));
   const [deadlineLocal, setDeadlineLocal] = useState("");
@@ -158,6 +159,12 @@ export default function GenerateDashboardModal({
         data.client_token
       );
       setCreated({ data: { ...data, project: latestProject }, links });
+      onProjectCreated?.({
+        projectId: latestProject.id,
+        ownerToken: data.owner_token,
+        clientToken: data.client_token,
+        project: latestProject,
+      });
     } catch (err) {
       setError(err.message || "Could not create the project dashboard. Please try again.");
     } finally {
