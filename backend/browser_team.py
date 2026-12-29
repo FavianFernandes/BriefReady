@@ -131,7 +131,7 @@ with sync_playwright() as p:
     a.locator('.br-team input[type="file"]').set_input_files(
         {"name": "Notes.txt", "mimeType": "text/plain", "buffer": b"Test file"}
     )
-    b.get_by_text("Notes.txt", exact=True).wait_for()
+    b.locator("fieldset").get_by_text("Notes.txt", exact=True).wait_for()
     with b.expect_download() as event:
         button(b, "Download")
     assert event.value.path().read_bytes() == b"Test file"

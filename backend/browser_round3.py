@@ -54,9 +54,10 @@ with sync_playwright() as p:
         assert "[EMAIL]" in a.locator("body").inner_text()
         print("PASS privacy")
         a.get_by_role("tab",name="Client View").click()
-        a.locator(".ss-interactive .iq-budget-box").wait_for()
+        a.locator(".ss-main-client .ss-client-q input").first.wait_for()
+        assert "What is your budget?" in a.locator(".ss-main-client").inner_text()
         a.get_by_role("tab",name="Studio",exact=True).click()
-        print("PASS interactive client preview")
+        print("PASS Studio client preview")
         a.locator("button").filter(has_text="Generate & Share").first.click()
         with a.expect_response(
             lambda res: res.request.method == "POST" and res.url.endswith("/projects")
