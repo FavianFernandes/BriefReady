@@ -52,9 +52,17 @@ import {
   updateProject,
 } from "../services/portalApi";
 import InteractiveQuestionRenderer from "./interactive/InteractiveQuestionRenderer";
+import PrivateImage from "./interactive/PrivateImage";
 import ReferenceUploader from "./interactive/ReferenceUploader";
 import RevisionHistoryPanel from "./interactive/RevisionHistoryPanel";
 import { getCachedSuggestionsForBatch } from "./interactive/questionSuggestCache";
+import {
+  broadcastProjectSync,
+  loadAttributionMap,
+  recordAttribution,
+  recordChangeComment,
+  subscribeCollabSync,
+} from "../utils/collabAttribution";
 import "./ProjectDashboard.css";
 
 function formatRelativeTime(iso) {
@@ -282,6 +290,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
         conflictRef.current = false;
         setConflictServer(null);
         setRemoteUpdateNotice(false);
+        broadcastProjectSync(projectId, saved, saved.role);
 
         if (editSeqRef.current === saveSeq) {
           const synced = cloneContent(saved.content);
@@ -336,9 +345,14 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     return savePromise;
   }, [projectId, token, pushToast,sessionId]);
 
-  const applyDraftChange = useCallback((updater) => {
+  const applyDraftChange = useCallback((updater, attrKey = null) => {
     const currentProject = projectRef.current;
     if (!currentProject?.can_edit || !draftRef.current) return;
+
+    if (attrKey) {
+      const nextMap = recordAttribution(projectId, attrKey, currentProject.role);
+      setItemAttr(nextMap);
+    }
 
     const next = updater(cloneContent(draftRef.current));
     draftRef.current = next;
@@ -765,6 +779,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
       }
       const updated = await approveProject(projectId, token, revisionToApprove);
       syncServerProject(updated, true);
+      broadcastProjectSync(projectId, updated, updated.role);
       pushToast(
         updated.locked
           ? "Both parties approved — project is now locked!"
@@ -827,6 +842,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
       conflictRef.current = false;
       setConflictServer(null);
       syncServerProject(updated, true);
+      broadcastProjectSync(projectId, updated, updated.role);
       setShowReopenPanel(false);
       setReopenDeadlineLocal("");
       pushToast(`Project reopened (Revision ${updated.revision}).`, "ok");
@@ -875,7 +891,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
           : r
       );
       return next;
-    });
+    }, `req:${id}`);
     setEditingReqId(null);
   };
 
@@ -1042,7 +1058,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
         return { ...p, selected_option: p.selected_option === option ? null : option };
       });
       return next;
-    });
+    }, `poll:${pollId}`);
   };
 
   // Inspiration Board reference handlers
@@ -1103,14 +1119,113 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
     }
 
     syncServerProject(updatedServerProject, !isDirtyRef.current);
+    broadcastProjectSync(projectId, updatedServerProject, updatedServerProject.role);
     if (autoSelectForQId && newRefId) {
       applyDraftChange((next) => {
         if (!next.answers) next.answers = {};
         next.answers[autoSelectForQId] = newRefId;
         return next;
-      });
+      }, `ans:${autoSelectForQId}`);
     }
     pushToast(`Image uploaded (Rev ${updatedServerProject.revision}).`, "ok");
+  };
+
+  const [itemAttr, setItemAttr] = useState(() => loadAttributionMap(projectId));
+
+  useEffect(() => {
+    const unsubscribe = subscribeCollabSync((msg) => {
+      if (msg.type === "attr_updated" && msg.scopeKey === projectId && msg.map) {
+        setItemAttr(msg.map);
+      } else if (msg.type === "project_updated" && msg.projectId === projectId && msg.project) {
+        if (!isDirtyRef.current && !isSavingRef.current && !conflictRef.current) {
+          fetchProject(projectId, token)
+            .then((fresh) => {
+              if (!isDirtyRef.current && !isSavingRef.current && !conflictRef.current) {
+                syncServerProject(fresh, true);
+              } else {
+                setRemoteUpdateNotice(true);
+              }
+            })
+            .catch(() => {
+              setRemoteUpdateNotice(true);
+            });
+        } else {
+          setRemoteUpdateNotice(true);
+        }
+      }
+    });
+    return unsubscribe;
+  }, [projectId, token, syncServerProject]);
+
+  const renderAttrBadge = (itemKey) => {
+    const info = itemAttr[itemKey] || null;
+    if (!info || !info.by) return null;
+    const isDev = info.by === "developer";
+    return (
+      <span
+        className={`iq-attr-badge ${isDev ? "dev" : "client"}`}
+        title={info.at ? formatDisplayDate(info.at) : undefined}
+      >
+        {isDev ? "Updated by Developer" : "Updated by Client"}
+      </span>
+    );
+  };
+
+  const renderDevCommentBox = (itemKey) => {
+    const info = itemAttr[itemKey];
+    if (!info) return null;
+    const currentRole = project?.role === "client" ? "client" : "developer";
+    const isOverridingByMe =
+      info.overrodeBy === currentRole ||
+      (currentRole === "developer" && Boolean(info.overrodeClient) && !info.overrodeBy);
+    const noteOwner = info.noteBy || info.overrodeBy || info.by || "developer";
+    const hasNoteByMe = Boolean(info.note) && noteOwner === currentRole;
+
+    if (canEdit && (isOverridingByMe || hasNoteByMe)) {
+      const isClient = currentRole === "client";
+      return (
+        <div className={`iq-dev-comment-box ${isClient ? "is-client" : "is-dev"}`}>
+          <label className="iq-dev-comment-label">
+            {isClient
+              ? "Client change comment (shown in reports)"
+              : "Developer change comment (shown in reports)"}
+          </label>
+          <input
+            type="text"
+            className="iq-dev-comment-input"
+            value={info.note || ""}
+            placeholder={
+              isClient
+                ? "Explain why you changed the developer's update..."
+                : "Explain why you changed the client's update..."
+            }
+            onChange={(e) => {
+              const nextMap = recordChangeComment(projectId, itemKey, e.target.value, currentRole);
+              setItemAttr(nextMap);
+            }}
+          />
+        </div>
+      );
+    }
+    if (info.note) {
+      const isClientNote = noteOwner === "client";
+      return (
+        <div className={`iq-dev-comment-note ${isClientNote ? "is-client" : "is-dev"}`}>
+          <strong>{isClientNote ? "Client comment:" : "Developer comment:"}</strong> {info.note}
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const renderPrintComment = (attr) => {
+    if (!attr?.note) return null;
+    const owner = attr.noteBy || attr.overrodeBy || attr.by || "developer";
+    return (
+      <div className="print-dev-comment">
+        <strong>{owner === "client" ? "Client comment:" : "Developer comment:"}</strong> {attr.note}
+      </div>
+    );
   };
 
   const stats = useMemo(() => {
@@ -2001,7 +2116,9 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                             {renderStatusIcon(st)} {st}
                           </span>
                           {r.category && <span className="portal-tag">{r.category}</span>}
+                          {renderAttrBadge(`req:${r.id}`)}
                         </div>
+                        {renderDevCommentBox(`req:${r.id}`)}
 
                         {!isCollapsed && (
                           <div className="iq-req-body">
@@ -2443,6 +2560,8 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                           <span className={`portal-prio ${prio}`}>{prio}</span>
                           {ctrl.required && <span className="iq-required-pill">REQUIRED</span>}
                           <strong>{q.question}</strong>
+                          {renderAttrBadge(`q:${q.id}`)}
+                          {renderAttrBadge(`ans:${q.id}`)}
                         </div>
                         {canDefine && (
                           <div className="portal-row-actions compact">
@@ -2491,7 +2610,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                               if(next.controls[q.id]?.type!==nextCtrl.type && next.answers) delete next.answers[q.id];
                               next.controls[q.id] = nextCtrl;
                               return next;
-                            });
+                            }, `q:${q.id}`);
                           }}
                           onAnswerChange={(val) => {
                             applyDraftChange((next) => {
@@ -2506,12 +2625,13 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
                                 delete next.answers[q.id];
                               }
                               return next;
-                            });
+                            }, `ans:${q.id}`);
                           }}
                           onUploadedImageForQuestion={(updatedProj, refId) =>
                             handleUploadedProject(updatedProj, q.id, refId)
                           }
                         />
+                        {renderDevCommentBox(`ans:${q.id}`)}
                       </div>
                     </>
                   )}
@@ -2673,6 +2793,7 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
               hasUnsavedChanges={saveState === "dirty" || saveState === "error"}
               onRestoredProject={(restoredProj, restoredRev) => {
                 syncServerProject(restoredProj, true);
+                broadcastProjectSync(projectId, restoredProj, restoredProj.role);
                 pushToast(`Restored Revision ${restoredRev} as Revision ${restoredProj.revision}.`, "ok");
                 drainActivity(false).catch(() => {});
               }}
@@ -2684,86 +2805,218 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
       {/* Dedicated Print / PDF Export Layout */}
       <section className="portal-print-report" aria-hidden="true">
         <header className="print-head">
-          <h1>{draft.title}</h1>
-          <div className="print-meta">
-            <span>Revision {project.revision}</span>
-            <span>
-              Status: {project.locked ? "Locked & Mutually Approved" : "In Review"}
-            </span>
-            <span>
-              Developer: {project.developer_approved ? "Approved" : "Pending"} · Client:{" "}
-              {project.client_approved ? "Approved" : "Pending"}
-            </span>
-            {printSummaries.budget && <span>Budget: {printSummaries.budget}</span>}
+          <div className="print-brand-row">
+            <div>
+              <div className="print-kicker">BRIEFREADY · AGREED SCOPE DOSSIER</div>
+              <h1>{draft.title}</h1>
+            </div>
+            <div className={`print-status-badge ${project.locked ? "locked" : "open"}`}>
+              {project.locked ? "LOCKED & MUTUALLY APPROVED" : "IN REVIEW"}
+            </div>
+          </div>
+
+          <div className="print-meta-grid">
+            <div className="print-meta-item">
+              <span>REVISION</span>
+              <strong>Rev {project.revision}</strong>
+            </div>
+            <div className="print-meta-item">
+              <span>READINESS</span>
+              <strong>{stats.readiness}% Ready</strong>
+            </div>
+            <div className="print-meta-item">
+              <span>DEVELOPER SIGN-OFF</span>
+              <strong>{project.developer_approved ? "Approved" : "Pending"}</strong>
+            </div>
+            <div className="print-meta-item">
+              <span>CLIENT SIGN-OFF</span>
+              <strong>{project.client_approved ? "Approved" : "Pending"}</strong>
+            </div>
+            {printSummaries.budget && (
+              <div className="print-meta-item">
+                <span>BUDGET</span>
+                <strong>{printSummaries.budget}</strong>
+              </div>
+            )}
             {printSummaries.deliveryDeadline && (
-              <span>Target Launch: {printSummaries.deliveryDeadline}</span>
+              <div className="print-meta-item">
+                <span>TARGET LAUNCH</span>
+                <strong>{printSummaries.deliveryDeadline}</strong>
+              </div>
             )}
           </div>
         </header>
 
         <div className="print-block">
           <h2>Original Client Request</h2>
-          <p>{draft.report.original_request || "No original request recorded."}</p>
+          <p className="print-quote-box">
+            {draft.report.original_request || "No original request recorded."}
+          </p>
         </div>
 
-        <div className="print-block">
-          <h2>Requirements ({draft.report.requirements.length})</h2>
-          <ul>
-            {draft.report.requirements.map((r) => (
-              <li key={r.id}>
-                <strong>{r.title}</strong> [{r.status.toUpperCase()} · {r.category}]
-                {r.detail ? ` — ${r.detail}` : ""}
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className="print-block">
-          <h2>Project Brief</h2>
-          {draft.report.draft_brief.map((b, i) => (
-            <div key={i} className="print-kv">
-              <strong>{b.label}:</strong> {b.value || "To be confirmed"}
+        {draft.report.draft_brief.length > 0 && (
+          <div className="print-block">
+            <h2>Project Brief</h2>
+            <div className="print-brief-grid">
+              {draft.report.draft_brief.map((b, i) => {
+                const attr = itemAttr[`brief:${i}`];
+                return (
+                  <div key={i} className="print-brief-card">
+                    <div className="print-card-top">
+                      <strong>{b.label}</strong>
+                      <span className="print-mini-tag">
+                        {b.status === "confirmed" ? "Confirmed" : "To be confirmed"}
+                      </span>
+                    </div>
+                    {attr?.by && (
+                      <div className="print-attr">
+                        Updated by {attr.by === "developer" ? "Developer" : "Client"}
+                      </div>
+                    )}
+                    <p>{b.value || "To be confirmed"}</p>
+                    {renderPrintComment(attr)}
+                  </div>
+                );
+              })}
             </div>
-          ))}
+          </div>
+        )}
+
+        <div className="print-block">
+          <h2>Requirements Summary ({draft.report.requirements.length})</h2>
+          <table className="print-table">
+            <thead>
+              <tr>
+                <th>Requirement</th>
+                <th>Category</th>
+                <th>Status</th>
+                <th>Details &amp; Evidence</th>
+              </tr>
+            </thead>
+            <tbody>
+              {draft.report.requirements.map((r) => {
+                const attr = itemAttr[`req:${r.id}`];
+                return (
+                  <tr key={r.id}>
+                    <td>
+                      <strong>{r.title}</strong>
+                      {attr?.by && (
+                        <div className="print-attr">
+                          Updated by {attr.by === "developer" ? "Developer" : "Client"}
+                        </div>
+                      )}
+                    </td>
+                    <td>{r.category}</td>
+                    <td className={`print-st-${normalizeStatus(r.status)}`}>
+                      {normalizeStatus(r.status).toUpperCase()}
+                    </td>
+                    <td>
+                      {r.detail || "—"}
+                      {r.evidence && (
+                        <div className="print-ev">Quote: &ldquo;{r.evidence}&rdquo;</div>
+                      )}
+                      {renderPrintComment(attr)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
 
         <div className="print-block">
-          <h2>Client Decisions &amp; Answers</h2>
-          {sortedQuestions.map((q, i) => (
-            <div key={q.id} className="print-kv">
-              <strong>
-                {i + 1}. {q.question}
-              </strong>
-              <div>
-                {formatAnswerForPrint(
-                  draft.answers?.[q.id] || "",
-                  draft.controls?.[q.id],
-                  draft.references || []
-                )}
-              </div>
-            </div>
-          ))}
+          <h2>Client Decisions &amp; Answers ({sortedQuestions.length})</h2>
+          <div className="print-decisions-list">
+            {sortedQuestions.map((q, i) => {
+              const ctrl = draft.controls?.[q.id];
+              const rawAns = draft.answers?.[q.id] || "";
+              const attr = itemAttr[`ans:${q.id}`] || itemAttr[`q:${q.id}`];
+              const matchedImgRef =
+                (ctrl?.type === "image" || ctrl?.type === "image_reference") && rawAns
+                  ? (draft.references || []).find((r) => r.id === rawAns && r.kind === "image")
+                  : null;
+              const isColor =
+                (ctrl?.type === "color" && /^#[0-9A-Fa-f]{6}$/.test(rawAns)) ||
+                (ctrl?.type === "palette" && rawAns);
+              const matchedColorRef =
+                ctrl?.type === "palette" && rawAns
+                  ? (draft.references || []).find((r) => r.id === rawAns && r.kind === "color")
+                  : null;
+              const swatchHex = matchedColorRef ? matchedColorRef.value : isColor ? rawAns : "";
+
+              return (
+                <div key={q.id} className="print-decision-row">
+                  <div className="print-card-top">
+                    <strong>
+                      {i + 1}. {q.question}
+                    </strong>
+                    {attr?.by && (
+                      <span className="print-attr">
+                        Updated by {attr.by === "developer" ? "Developer" : "Client"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="print-decision-ans">
+                    {swatchHex && (
+                      <span
+                        className="print-color-chip"
+                        style={{ backgroundColor: swatchHex }}
+                      />
+                    )}
+                    <span>
+                      {formatAnswerForPrint(rawAns, ctrl, draft.references || [])}
+                    </span>
+                  </div>
+                  {renderPrintComment(attr)}
+                  {matchedImgRef && (
+                    <div className="print-inline-img-wrap">
+                      <PrivateImage
+                        projectId={project.id}
+                        token={token}
+                        value={matchedImgRef.value}
+                        alt={matchedImgRef.label}
+                        className="print-inline-img"
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {draft.polls?.length > 0 && (
           <div className="print-block">
-            <h2>Design Poll Selections</h2>
-            <ul>
-              {draft.polls.map((p) => (
-                <li key={p.id}>
-                  <strong>{p.question}:</strong> {p.selected_option || "Pending"}
-                </li>
-              ))}
-            </ul>
+            <h2>Design Preference Polls</h2>
+            <div className="print-brief-grid">
+              {draft.polls.map((p) => {
+                const attr = itemAttr[`poll:${p.id}`];
+                return (
+                  <div key={p.id} className="print-brief-card">
+                    <div className="print-card-top">
+                      <strong>{p.question}</strong>
+                      {attr?.by && (
+                        <span className="print-attr">
+                          Updated by {attr.by === "developer" ? "Developer" : "Client"}
+                        </span>
+                      )}
+                    </div>
+                    <p>{p.selected_option || "Pending client selection"}</p>
+                    {renderPrintComment(attr)}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
         <div className="print-block">
           <h2>Deliverables ({stats.delDone}/{stats.delTotal})</h2>
-          <ul>
+          <ul className="print-checklist">
             {draft.report.checklist.map((item) => (
               <li key={item.id}>
-                [{item.checked ? "x" : " "}] {item.text}
+                <span>{item.checked ? "☑" : "☐"}</span> {item.text}
+                {renderPrintComment(itemAttr[`del:${item.id}`])}
               </li>
             ))}
           </ul>
@@ -2771,16 +3024,86 @@ export default function ProjectDashboard({ projectId, token, onBackHome }) {
 
         {draft.references?.length > 0 && (
           <div className="print-block">
-            <h2>Design References</h2>
-            <ul>
+            <h2>Visual Inspiration &amp; Brand References ({draft.references.length})</h2>
+            <div className="print-ref-gallery">
               {draft.references.map((ref) => (
-                <li key={ref.id}>
-                  <strong>{ref.label}</strong> ({ref.kind}): {ref.value}
-                </li>
+                <div key={ref.id} className="print-ref-card">
+                  {ref.kind === "image" && (
+                    <div className="print-ref-img-box">
+                      <PrivateImage
+                        projectId={project.id}
+                        token={token}
+                        value={ref.value}
+                        alt={ref.label}
+                        className="print-ref-img"
+                      />
+                    </div>
+                  )}
+                  {ref.kind === "color" && (
+                    <div
+                      className="print-ref-color-box"
+                      style={{ backgroundColor: ref.value }}
+                    />
+                  )}
+                  {ref.kind === "font" && (
+                    <div
+                      className="print-ref-font-box"
+                      style={{ fontFamily: `'${ref.value}', system-ui, sans-serif` }}
+                    >
+                      Aa Bb Cc 123
+                    </div>
+                  )}
+                  <div className="print-ref-meta">
+                    <strong>{ref.label}</strong>
+                    <span>
+                      {ref.kind === "website"
+                        ? ref.value
+                        : ref.kind === "color"
+                          ? ref.value
+                          : ref.kind === "font"
+                            ? `Font: ${ref.value}`
+                            : "Provided image"}
+                    </span>
+                  </div>
+                </div>
               ))}
-            </ul>
+            </div>
           </div>
         )}
+
+        {activityEvents.length > 0 && (
+          <div className="print-block">
+            <h2>Collaboration &amp; Activity Log ({activityEvents.length})</h2>
+            <div className="print-decisions-list">
+              {activityEvents.map((ev, idx) => (
+                <div key={ev.id || idx} className="print-decision-row">
+                  <div className="print-card-top">
+                    <strong>
+                      {ev.actor === "client" ? "Client" : "Developer"} · {ev.action || "Updated project"}
+                    </strong>
+                    {ev.created_at && (
+                      <span className="print-attr">{formatDisplayDate(ev.created_at)}</span>
+                    )}
+                  </div>
+                  {Array.isArray(ev.changes) && ev.changes.length > 0 && (
+                    <div className="print-ev">{ev.changes.join(" · ")}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <footer className="print-signoff-footer">
+          <div>
+            <span>DEVELOPER SIGN-OFF</span>
+            <strong>{project.developer_approved ? "Approved — Lead Developer" : "Pending Developer Approval"}</strong>
+          </div>
+          <div>
+            <span>CLIENT SIGN-OFF</span>
+            <strong>{project.client_approved ? "Approved — Client Representative" : "Pending Client Approval"}</strong>
+          </div>
+        </footer>
       </section>
     </main>
   );

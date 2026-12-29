@@ -14,6 +14,7 @@ import { Accounts } from "./components/Team";
 import { lazy, Suspense } from "react";
 const ProjectDashboard = lazy(()=>import("./components/ProjectDashboard"));
 import { parseProjectRoute } from "./services/portalApi";
+import { loadLinkedProject, saveLinkedProject } from "./utils/collabAttribution";
 import "./App.css";
 import ScopeStudio from './components/ScopeStudio';
 
@@ -73,6 +74,7 @@ function App() {
   const [result, setResult] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [projectRoute, setProjectRoute] = useState(() => parseProjectRoute());
+  const [linkedProject, setLinkedProject] = useState(() => loadLinkedProject());
   const [showGenerateModal, setShowGenerateModal] = useState(false);
   const [showStudio, setShowStudio] = useState(false);
   const fileInputRef = useRef(null);
@@ -1203,6 +1205,7 @@ function App() {
       <>
         <ScopeStudio
           report={result}
+          linkedProject={linkedProject}
           onReportChange={setResult}
           onInspirationImagesChange={setPendingInspirationImages}
           onOpenShareModal={(latestReport) => {
@@ -1223,6 +1226,10 @@ function App() {
             pendingImages={pendingInspirationImages}
             onClose={() => setShowGenerateModal(false)}
             onOpenLink={openProjectRoute}
+            onProjectCreated={(info) => {
+              saveLinkedProject(info);
+              setLinkedProject(info);
+            }}
           />
         )}
       </>
@@ -2509,6 +2516,10 @@ function App() {
           projectTypeLabel={projectTypeLabel}
           onClose={() => setShowGenerateModal(false)}
           onOpenLink={openProjectRoute}
+          onProjectCreated={(info) => {
+            saveLinkedProject(info);
+            setLinkedProject(info);
+          }}
         />
       )}
 
